@@ -150,15 +150,40 @@ export class VirtualControls {
     this._weaponArmed = false;
     this._destroyed = false;
 
-    // Default touch pool is one finger. Stick + SWAP need two.
+    // Default touch pool is one finger. Stick + SWAP + Hotbar need up to 4 pointers.
     const total = scene.input?.manager?.pointersTotal ?? 0;
-    if (total < 3 && typeof scene.input?.addPointer === 'function') {
-      scene.input.addPointer(3 - total);
+    if (total < 4 && typeof scene.input?.addPointer === 'function') {
+      scene.input.addPointer(4 - total);
     }
+    /** Floating touch anchor when dragging anywhere on the left half of the screen. */
+    this._dragOriginX = null;
+    this._dragOriginY = null;
 
     this._createObjects();
+    this._chargeRing = scene.add?.graphics?.()?.setScrollFactor?.(0)?.setDepth?.(CONTROL_DEPTH + 3) || null;
     this._layout();
     this._bind();
+  }
+
+  /**
+   * Draw a live Water Cannon charge arc right around the bottom-right FIRE button
+   * so mobile players see L1/L2/L3 charge right under their right thumb!
+   * @param {{ active?: boolean, tier?: number, ratio?: number }|null} info
+   */
+  updateCharge(info) {
+    const g = this._chargeRing;
+    if (!g || this._destroyed) return;
+    g.clear();
+    if (!info?.active) return;
+    const ratio = Math.max(0.05, Math.min(1, Number(info.ratio) || 0));
+    const col = info.tier >= 3 ? 0xff5252 : info.tier === 2 ? 0xffd54f : 0x4fc3f7;
+    const r = BTN_RADIUS + 8;
+    const start = -Math.PI / 2;
+    const end = start + Math.PI * 2 * ratio;
+    g.lineStyle(5, col, 0.95);
+    g.beginPath();
+    g.arc(this.btnCX, this.btnCY, r, start, end, false);
+    g.strokePath();
   }
 
   /**
@@ -234,11 +259,12 @@ export class VirtualControls {
   }
 
   _hitButton(x, y) {
+    const pad = 20;
     if (this._kitButton && this.button?.getBounds) {
       const b = this.button.getBounds();
-      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+      return x >= b.left - pad && x <= b.right + pad && y >= b.top - pad && y <= b.bottom + pad;
     }
-    return pointInCircle(x, y, this.btnCX, this.btnCY, BTN_RADIUS);
+    return pointInCircle(x, y, this.btnCX, this.btnCY, BTN_RADIUS + pad);
   }
 
   /**
@@ -320,7 +346,7 @@ export class VirtualControls {
         .setDepth(depth);
     }
 
-    this.buttonLabel = addKitText(scene, 0, 0, 'SWAP', {
+    this.buttonLabel = addKitText(scene, 0, 0, 'FIRE', {
       font: FONT_INK,
       size: 16,
       tint: INK_TINT,
@@ -416,10 +442,18 @@ export class VirtualControls {
       this._setButtonPressed(true);
       return;
     }
-    if (this._joyPointerId == null && pointInCircle(x, y, this.joyCX, this.joyCY, JOY_RADIUS)) {
-      this._joyPointerId = pointer.id;
-      this._setJoyActive(true);
-      this._applyStick(pointer);
+    if (this._joyPointerId == null) {
+      const hitStick = pointInCircle(x, y, this.joyCX, this.joyCY, JOY_RADIUS + 24);
+      // Mobile-friendly left-half screen drag zone (avoids top HUD and bottom weapon hotbar)
+      const isTouch = pointer.wasTouch === true || pointer.pointerType === 'touch';
+      const inLeftZone = isTouch && x < GAME_WIDTH * 0.42 && y > 105 && y < GAME_HEIGHT - 84;
+      if (hitStick || inLeftZone) {
+        this._joyPointerId = pointer.id;
+        this._dragOriginX = hitStick ? this.joyCX : x;
+        this._dragOriginY = hitStick ? this.joyCY : y;
+        this._setJoyActive(true);
+        this._applyStick(pointer);
+      }
     }
   }
 
@@ -469,7 +503,9 @@ export class VirtualControls {
   }
 
   _applyStick(pointer) {
-    const axes = stickAxes(pointer.x - this.joyCX, pointer.y - this.joyCY);
+    const ox = Number.isFinite(this._dragOriginX) ? this._dragOriginX : this.joyCX;
+    const oy = Number.isFinite(this._dragOriginY) ? this._dragOriginY : this.joyCY;
+    const axes = stickAxes(pointer.x - ox, pointer.y - oy);
     this.dx = axes.dx;
     this.dy = axes.dy;
     // Kit knob slides inside the stone ring. Axes still use the full hit radius.
@@ -483,6 +519,8 @@ export class VirtualControls {
   _resetStick() {
     this.dx = 0;
     this.dy = 0;
+    this._dragOriginX = null;
+    this._dragOriginY = null;
     this.thumb.setPosition(this.joyCX, this.joyCY);
     this._setJoyActive(false);
   }
@@ -533,6 +571,8 @@ export class VirtualControls {
     this.thumb?.destroy();
     this.button?.destroy();
     this.buttonLabel?.destroy();
+    this._chargeRing?.destroy();
+    this._chargeRing = null;
     this.dx = 0;
     this.dy = 0;
   }

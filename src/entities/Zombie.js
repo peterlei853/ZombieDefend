@@ -29,14 +29,20 @@ import {
   ZOMBIE_TIRE_HP,
   ZOMBIE_TIRE_SPEED_MUL,
 } from '../assets/zombieSprites.js';
-import { depthFromY, displayScaleFromY, grassYMax, grassYMin, LAYOUT_SCALE, layoutPx } from '../systems/DepthView.js';
+import { depthFromY, displayScaleFromY, grassYMax, grassYMin, LAYOUT_SCALE, layoutPx, WORLD_SHIFT_X } from '../systems/DepthView.js';
 import { petReachableBeforeFence } from '../systems/petAggro.js';
 import { beginHitlag, spawnBlood, spawnFragments } from '../systems/combatJuice.js';
 import { attackContactFrame, phaserIndexForCatalogFrame, ruleAttackContactFrame } from '../data/enemyShowcase.js';
 import { playLibraryFx } from '../assets/libraryAssets.js';
-import { BOSS_FEET_WIDTH_RATIO, feetWidthFromDisplay, smallHurtLocksMove } from '../systems/footprints.js';
+import {
+  BOSS_FEET_WIDTH_RATIO,
+  feetWidthFromDisplay,
+  isGiantUnstoppable,
+  smallHurtLocksMove,
+} from '../systems/footprints.js';
 import { DAMAGE_COLORS, showDamageText } from '../ui/damageText.js';
 import { KitHpBar } from '../ui/uiKit.js';
+import { getZombieRoleSpec } from '../data/zombieRoles.js';
 
 /**
  * Phaser 3.80 `AnimationFrame.index` is 1-based. `textureFrame` is the
@@ -94,7 +100,15 @@ export class Zombie {
       speed: cfg.speed,
     });
     this.typeDef = zombieTypeDef(this.variant);
-    this.knockbackMult = this.typeDef.knockbackMult ?? 1;
+    this.roleSpec = cfg.roleSpec || getZombieRoleSpec(cfg.skin) || null;
+    this.knockbackMult = this.roleSpec?.knockbackMult ?? this.typeDef.knockbackMult ?? 1;
+    this.maxArmor = this.roleSpec?.armorRatio > 0
+      ? Math.max(15, Math.round(cfg.hp * this.roleSpec.armorRatio))
+      : 0;
+    this.armorHp = this.maxArmor;
+    this._healCd = this.roleSpec?.healIntervalSec > 0 ? this.roleSpec.healIntervalSec * 0.75 : 0;
+    this._wallFuseSec = this.roleSpec?.explodesAtWall ? 0.38 : 0;
+    this._wallSelfDestructed = false;
     this.baseSize = cfg.hp >= 150 ? 26 : cfg.hp >= 100 ? 22 : 18;
     this.alive = true;
     this.atBarricade = false;
@@ -105,6 +119,8 @@ export class Zombie {
     this._hurtMs = 0;
     /** Freeze / stun. March and chase only — barricade bite DPS is untouched. */
     this._rootMs = 0;
+    /** Wet timer from Water Cannon hits (ms). Enables Lightning SHOCK combo. */
+    this._wetMs = 0;
     /** Dragon smoke burn. Ticked by tickStatus; does not change contact DPS. */
     this._burnLeft = 0;
     this._burnAcc = 0;
@@ -159,7 +175,11 @@ export class Zombie {
       : takeZombieSkin(this.variant);
     // Copied before a missing walk sheet clears `skin`, so a brute
     // placeholder still refuses the hurt shove.
-    this.noHurtKnockback = !!(catalogSkin?.noHurtKnockback || this.skin?.noHurtKnockback);
+    this.noHurtKnockback = !!(
+      this.roleSpec?.noHurtKnockback ||
+      catalogSkin?.noHurtKnockback ||
+      this.skin?.noHurtKnockback
+    );
     this._skillCd = this.skin?.bossSkills?.length ? 2.2 : 0;
     this._skillLock = 0;
     this._skillCursor = 0;
@@ -416,23 +436,21 @@ export class Zombie {
    */
   applyKnockback(pixels) {
     if (!this.alive || !this.body) return;
-    if (skipsHurtKnockback(this)) return;
-    const amount = Number(pixels) * (this.knockbackMult ?? 1);
-    if (!(amount > 0) || !Number.isFinite(amount)) return;
+    if (skipsHurtKnockback(this) || isGiantUnstoppable(this)) return;
+    const raw = Number(pixels) * (this.knockbackMult ?? 1);
+    if (!(raw > 0) || !Number.isFinite(raw)) return;
+    // Scale hit knockback cleanly into 2..8 px based on impact force.
+    const amount = Math.max(2, Math.min(8, Math.round(2 + (raw / 60) * 6)));
     const atWall = this.atBarricade;
     const wallX = this.body.x;
     const wallY = this.body.y;
     if (this.scene?.tweens?.killTweensOf) {
       this.scene.tweens.killTweensOf(this.body);
+      this.body.setAngle?.(0);
     }
-    this.body.x -= amount;
-    if (Number.isFinite(this.laneY)) this.body.y = this.laneY;
-    this._lastX = this.body.x;
-    this._lastY = this.body.y;
+    this._petSlidePx = Math.min(8, Math.max(2, amount));
+    this._petSlideMs = 95;
     if (atWall) {
-      // Bite timer restarts, so flush the integer already chewed. Leaving
-      // it queued summed every knockback (handgun is faster than the 1s
-      // bite) into one later `-N` that could reach the hundreds.
       const shown = this.popBarricadeDmgInt();
       this.atBarricade = false;
       this._haltX = null;
@@ -469,9 +487,55 @@ export class Zombie {
    */
   beginPetSlide(pixels, ms) {
     if (!this.alive || !this.body) return;
-    const amount = Number(pixels);
+    if (skipsHurtKnockback(this) || isGiantUnstoppable(this)) return;
+    const raw = Number(pixels) * (this.knockbackMult ?? 1);
     const dur = Number(ms);
-    if (!(amount > 0) || !(dur > 0) || !Number.isFinite(amount)) return;
+    if (!(raw > 0) || !(dur > 0) || !Number.isFinite(raw)) return;
+    // Scale pet/nudge hit knockback cleanly into 2..8 px based on attack strength.
+    const amount = Math.max(2, Math.min(8, Math.round(2 + (raw / 36) * 6)));
+    if (this.atBarricade) {
+      const shown = this.popBarricadeDmgInt();
+      const wallX = this.body.x;
+      const wallY = this.body.y;
+      this.atBarricade = false;
+      this._haltX = null;
+      this._attackCooldown = 1;
+      this._attackBeat = false;
+      this._clearAttackContact();
+      if (shown >= 1) {
+        showDamageText(this.scene, wallX, wallY - layoutPx(18), shown, DAMAGE_COLORS.barricade);
+      }
+    }
+    this.scene?.tweens?.killTweensOf?.(this.body);
+    this.body.setAngle?.(0);
+    this._petSlidePx = amount;
+    this._petSlideMs = dur;
+    // Subtle smooth backward recoil lean so the zombie visibly reels without snapping
+    if (this.scene?.tweens?.add && typeof this.body.setAngle === 'function') {
+      this.body.setAngle(-7);
+      this.scene.tweens.add({
+        targets: this.body,
+        angle: 0,
+        duration: Math.max(120, dur),
+        ease: 'Quad.easeOut',
+      });
+    }
+  }
+
+  /**
+   * Launch this zombie backward in a physical parabolic arc (e.g. from an explosive
+   * oil barrel or gas pump). Distance and arc height scale with proximity to the blast.
+   * Unstoppable giants (>=128px) stay planted on the ground.
+   * @param {{ distPx?: number, heightPx?: number, durationMs?: number, spinDeg?: number }} [opts]
+   */
+  launchBlastArc(opts = {}) {
+    if (!this.alive || !this.body) return false;
+    if (isGiantUnstoppable(this)) return false;
+    const distPx = Math.max(layoutPx(18), Number(opts.distPx) || layoutPx(70));
+    const heightPx = Math.max(layoutPx(14), Number(opts.heightPx) || layoutPx(42));
+    const durationMs = Math.max(240, Number(opts.durationMs) || 440);
+    const spinDeg = Number.isFinite(opts.spinDeg) ? opts.spinDeg : 28;
+
     if (this.atBarricade) {
       const shown = this.popBarricadeDmgInt();
       const wallX = this.body.x;
@@ -486,9 +550,119 @@ export class Zombie {
       }
     }
     this.petBiteTarget = null;
+    this._petSlideMs = 0;
+    this._petSlidePx = 0;
+    this._propBlockTarget = null;
     this.scene?.tweens?.killTweensOf?.(this.body);
-    this._petSlidePx = amount;
-    this._petSlideMs = dur;
+
+    const baseY = Number.isFinite(this.laneY) ? this.laneY : this.body.y;
+    const minWorldX = WORLD_SHIFT_X + layoutPx(18);
+    const startX = this.body.x;
+    const targetX = Math.max(minWorldX, startX - distPx);
+    this._blastArc = {
+      startX,
+      targetX,
+      baseY,
+      heightPx,
+      durationMs,
+      elapsedMs: 0,
+      spinDeg,
+    };
+    this._stopWalkAnim();
+    return true;
+  }
+
+  /**
+   * Step an active parabolic blast launch. Returns true while airborne.
+   * @param {number} deltaSec
+   * @returns {boolean}
+   */
+  _tickBlastArc(deltaSec) {
+    const arc = this._blastArc;
+    if (!arc || !this.body) return false;
+    arc.elapsedMs += Math.max(0, Number(deltaSec) || 0) * 1000;
+    const t = Math.min(1, arc.elapsedMs / Math.max(1, arc.durationMs));
+    // Smooth decelerating horizontal flight + true parabola vertically
+    const easeX = 1 - (1 - t) * (1 - t);
+    const nx = arc.startX + (arc.targetX - arc.startX) * easeX;
+    const lift = 4 * arc.heightPx * t * (1 - t);
+    this.body.x = nx;
+    this.body.y = arc.baseY - lift;
+    this.body.setAngle?.(-arc.spinDeg * Math.sin(Math.PI * t));
+    this._lastX = this.body.x;
+    this._lastY = arc.baseY;
+    this._applyDepth();
+    this._syncBars();
+
+    if (t >= 1) {
+      this.body.x = arc.targetX;
+      this.body.y = arc.baseY;
+      this.laneY = arc.baseY;
+      this.body.setAngle?.(0);
+      this._blastArc = null;
+      // Landing dust puff
+      if (this.scene?.add?.ellipse && this.scene?.tweens?.add) {
+        const puff = this.scene.add.ellipse(this.body.x, arc.baseY, layoutPx(24), layoutPx(9), 0xd7ccc8, 0.55);
+        puff.setDepth?.(depthFromY(arc.baseY, -1));
+        this.scene.tweens.add({
+          targets: puff,
+          scaleX: 1.9,
+          scaleY: 1.5,
+          alpha: 0,
+          duration: 240,
+          onComplete: () => {
+            if (puff.active) puff.destroy();
+          },
+        });
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Find the nearest living BreakableProp directly ahead on this zombie's lane
+   * that blocks forward march.
+   * @returns {{ prop: any, stopX: number }|null}
+   */
+  _findBlockingProp() {
+    if (!this.body) return null;
+    const props = this.scene?.breakableProps?.livingProps?.();
+    if (!Array.isArray(props) || !props.length) return null;
+    const laneTol = layoutPx(34);
+    let best = null;
+    let bestDist = Infinity;
+    for (const p of props) {
+      if (!p?.alive || !p.body) continue;
+      if (Math.abs(p.y - this.body.y) > laneTol) continue;
+      // Prop must be ahead (east) of zombie center
+      if (p.x <= this.body.x - layoutPx(4)) continue;
+      const stopX = p.x - (p.displayHalf || layoutPx(18)) - this.displayHalf * 0.55;
+      const dist = stopX - this.body.x;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { prop: p, stopX };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Attack a blocking BreakableProp until it shatters.
+   * @param {number} deltaSec
+   * @param {any} prop
+   */
+  _attackBlockingProp(deltaSec, prop) {
+    this._marchVx = 0;
+    this._stopWalkAnim();
+    this._propBlockTarget = prop;
+    if (!Number.isFinite(this._propAttackCd)) this._propAttackCd = 0.25;
+    this._propAttackCd -= Math.max(0, Number(deltaSec) || 0);
+    if (this._propAttackCd <= 0) {
+      this._propAttackCd = 0.95;
+      this._playAttackPunch();
+      const dmg = Math.max(8, Math.round(this.dps || 10));
+      prop.takeDamage(dmg, { kind: 'zombie', attackerId: this.id });
+    }
   }
 
   update(deltaSec, contactX, pet = null) {
@@ -506,26 +680,26 @@ export class Zombie {
       return;
     }
 
+    if (this._tickBlastArc(deltaSec)) {
+      return;
+    }
+
     if (this._petSlideMs > 0 && this.body) {
-      if (this.hurtMarchLocked()) {
-        this._petSlideMs = 0;
-        this._petSlidePx = 0;
-        this._marchVx = 0;
-      } else {
-        const ms = Math.max(0, deltaSec * 1000);
-        const use = Math.min(ms, this._petSlideMs);
-        const dist = this._petSlidePx * (use / Math.max(this._petSlideMs, 0.001));
-        this.body.x -= dist;
-        this._petSlidePx -= dist;
-        this._petSlideMs -= use;
-        if (Number.isFinite(this.laneY)) this.body.y = this.laneY;
-        this._lastX = this.body.x;
-        this._lastY = this.body.y;
-        this._syncLocomotion();
-        this._applyDepth();
-        this._syncBars();
-        return;
-      }
+      // Let pet knockback slide finish even while hurt-flinch is active,
+      // so zombies visibly get shoved back when struck by a pet!
+      const ms = Math.max(0, deltaSec * 1000);
+      const use = Math.min(ms, this._petSlideMs);
+      const dist = this._petSlidePx * (use / Math.max(this._petSlideMs, 0.001));
+      this.body.x -= dist;
+      this._petSlidePx -= dist;
+      this._petSlideMs -= use;
+      if (Number.isFinite(this.laneY)) this.body.y = this.laneY;
+      this._lastX = this.body.x;
+      this._lastY = this.body.y;
+      this._syncLocomotion();
+      this._applyDepth();
+      this._syncBars();
+      return;
     }
 
     if (this._tickBossCast(deltaSec)) {
@@ -534,14 +708,32 @@ export class Zombie {
       return;
     }
 
+    if (this._tickRoleHeal(deltaSec)) {
+      this._applyDepth();
+      this._syncBars();
+      return;
+    }
+
     const chase = this._petToChase(pet, contactX);
     if (chase && this._chasePet(deltaSec, chase, contactX)) {
+      this._tickExploderFuse(deltaSec);
       this._applyDepth();
       this._syncBars();
       return;
     }
     this.petBiteTarget = null;
     if (!this.atBarricade) {
+        // Check if a living breakable prop stands directly ahead on this lane
+        const blocking = this._findBlockingProp();
+        if (blocking && this.body.x >= blocking.stopX - layoutPx(6)) {
+          this.body.x = Math.min(this.body.x, blocking.stopX);
+          this._attackBlockingProp(deltaSec, blocking.prop);
+          this._applyDepth();
+          this._syncBars();
+          return;
+        }
+        this._propBlockTarget = null;
+
         // Wave speed is field px/s. LAYOUT_SCALE keeps time-to-contact on the wider canvas.
         // Professions use the HP 30 tire gate. Everyone else uses CRIT_SPEED_MULT.
         // A locked hurt cell contributes exactly 0, not the ×0.5 residual.
@@ -550,7 +742,23 @@ export class Zombie {
         if (!(march > 0)) {
           this._marchVx = 0;
         } else {
-          const nextX = this.body.x + march * deltaSec;
+          let nextX = this.body.x + march * deltaSec;
+          // Front-line body block: never walk through a living pet standing ahead on the same lane
+          if (chase && this.body.x < chase.x) {
+            const laneH = layoutPx(GAME_CONFIG.PETS.MELEE.Y_HALF);
+            if (Math.abs(chase.y - this.body.y) <= laneH) {
+              const petStop = chase.x - layoutPx(20);
+              if (nextX > petStop) nextX = Math.max(this.body.x, petStop);
+            }
+          }
+          // Stop cleanly at a blocking prop ahead and begin smashing it
+          if (blocking && nextX >= blocking.stopX) {
+            this.body.x = Math.max(this.body.x, blocking.stopX);
+            this._attackBlockingProp(deltaSec, blocking.prop);
+            this._applyDepth();
+            this._syncBars();
+            return;
+          }
           const halt = contactX - this.displayHalf;
           if (nextX >= halt) {
             this.body.x = halt;
@@ -565,6 +773,7 @@ export class Zombie {
       }
 
       if (this.atBarricade) {
+        if (this._tickExploderFuse(deltaSec)) return;
         this._attackCooldown -= deltaSec;
         if (this._attackCooldown <= 0) {
           this._attackCooldown += 1;
@@ -577,6 +786,121 @@ export class Zombie {
 
     this._applyDepth();
     this._syncBars();
+  }
+
+  /**
+   * Nurse backline heal pulse: periodically heals nearby wounded zombies.
+   * @param {number} deltaSec
+   * @returns {boolean}
+   */
+  _tickRoleHeal(deltaSec) {
+    const spec = this.roleSpec;
+    if (!this.alive || !spec?.healIntervalSec || this.atBarricade || this.petBiteTarget) return false;
+    if (this.hurtMarchLocked() || this._rootMs > 0) return false;
+    this._healCd = Math.max(0, (this._healCd || 0) - (Number(deltaSec) || 0));
+    if (this._healCd > 0) return false;
+
+    const allies = this.scene?.zombies;
+    if (!Array.isArray(allies) || !this.body) {
+      this._healCd = 1.2;
+      return false;
+    }
+    const radius = layoutPx(spec.healRadiusFieldPx || 135);
+    const wounded = allies.filter((z) => {
+      if (!z || z === this || !z.alive || !z.body || z.skin?.bossSkills) return false;
+      if (!(z.hp < z.maxHp)) return false;
+      return Math.hypot(z.x - this.x, z.y - this.y) <= radius;
+    });
+    if (!wounded.length) {
+      this._healCd = 0.8;
+      return false;
+    }
+
+    this._healCd = spec.healIntervalSec;
+    wounded.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
+    const targets = wounded.slice(0, spec.healMaxTargets || 3);
+    if (spec.healAnim) this.playShowcaseStrip(spec.healAnim);
+    if (spec.healCue) this.scene?.audio?.playEnemyCue?.('nurse', spec.healCue);
+
+    if (this.scene?.add?.circle && this.scene?.tweens?.add) {
+      const ring = this.scene.add.circle(this.x, this.y - layoutPx(8), layoutPx(18), 0x69f0ae, 0.28);
+      ring.setStrokeStyle(2, 0x69f0ae, 0.9);
+      ring.setDepth((this.body.depth || 0) + 3);
+      this.scene.tweens.add({
+        targets: ring,
+        scale: 3.2,
+        alpha: 0,
+        duration: 420,
+        onComplete: () => {
+          if (ring.active) ring.destroy();
+        },
+      });
+    }
+
+    for (const ally of targets) {
+      const amt = Math.max(spec.healMinHp || 12, Math.round(ally.maxHp * (spec.healRatio || 0.2)));
+      const gained = Math.min(ally.maxHp - ally.hp, amt);
+      if (gained <= 0) continue;
+      ally.hp += gained;
+      ally._syncBars();
+      const label = this.scene?.add?.text?.(ally.x, ally.visualTop - layoutPx(8), `+${Math.round(gained)}`, {
+        fontFamily: 'monospace, sans-serif',
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#69f0ae',
+        stroke: '#082012',
+        strokeThickness: 3,
+      });
+      if (label) {
+        label.setOrigin(0.5, 1).setDepth((ally.body?.depth || 0) + 15);
+        this.scene?.tweens?.add?.({
+          targets: label,
+          y: label.y - layoutPx(22),
+          alpha: 0,
+          duration: 620,
+          onComplete: () => {
+            if (label.active) label.destroy();
+          },
+        });
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Exploder short warning blink + self-destruct when touching the wall or a pet.
+   * @param {number} deltaSec
+   * @returns {boolean} true if detonated this frame
+   */
+  _tickExploderFuse(deltaSec) {
+    const spec = this.roleSpec;
+    if (!this.alive || !spec?.explodesAtWall) return false;
+    this._wallFuseSec -= Number(deltaSec) || 0;
+    if (this.body && typeof this.body.setTintFill === 'function' && this._wallFuseSec > 0) {
+      const blink = Math.floor(this._wallFuseSec * 16) % 2 === 0;
+      if (blink) this.body.setTintFill(0xff5252);
+      else this.body.clearTint?.();
+    }
+    if (this._wallFuseSec > 0) return false;
+
+    this._wallSelfDestructed = true;
+    const burst = Math.max(24, Math.round(this.dps * (spec.wallBlastDpsMult || 4.2)));
+    if (this.petBiteTarget && typeof this.petBiteTarget.takeDamage === 'function') {
+      this.petBiteTarget.takeDamage(burst);
+    } else {
+      this._skillBurst = (this._skillBurst || 0) + burst;
+      this.scene?.barricade?.flashAtY?.(this.y);
+      this.scene?.barricade?.spawnImpact?.(this.x, this.y);
+      showDamageText(
+        this.scene,
+        this.x - layoutPx(6),
+        this.y - layoutPx(22),
+        burst,
+        DAMAGE_COLORS.barricade
+      );
+    }
+    this.takeDamage(this.hp + 999, { kind: 'self-destruct', hurtStrip: false });
+    return true;
   }
 
   /**
@@ -625,9 +949,12 @@ export class Zombie {
     }
     const dx = pet.x - this.body.x;
     const dy = pet.y - this.body.y;
-    const dist = Math.hypot(dx, dy);
     const yHalf = layoutPx(GAME_CONFIG.PETS.MELEE.Y_HALF);
-    const inRange = dist <= this._standHitReach(pet) + 0.5 && Math.abs(dy) <= yHalf;
+    // Strict front-only facing check: zombies face east (+X), so they can ONLY
+    // bite a pet standing in front of them (pet.x > zombie.x), never behind!
+    const minFrontGap = layoutPx(6);
+    const reach = this._standHitReach(pet) + 0.5;
+    const inRange = dx >= minFrontGap && dx <= reach && Math.abs(dy) <= yHalf;
     if (!inRange) return false;
     if (this.atBarricade) {
       this.atBarricade = false;
@@ -700,6 +1027,12 @@ export class Zombie {
     this._skillsFired = (this._skillsFired || 0) + 1;
     this._lastSkillAnim = skill.anim;
     if (skill.cue) this.scene?.audio?.playEnemyCue?.(this.skin?.id, skill.cue);
+    if (this.skin?.castAura && this.scene?.textures?.exists?.(this.skin.castAura)) {
+      playLibraryFx(this.scene, this.x, this.bodyCenterY, this.skin.castAura, {
+        scale: 1.45,
+        depth: (this.body?.depth || 100) + 6,
+      });
+    }
     const hit = phaserIndexForCatalogFrame(skill.impactFrame);
     if (hit == null) {
       this._bossSkillImpact(skill);
@@ -726,10 +1059,12 @@ export class Zombie {
     }
     const scene = this.scene;
     if (scene && skill?.fx && this.body) {
-      playLibraryFx(scene, this.body.x, this.body.y, skill.fx, {
-        depth: (this.body.depth || 0) + 2,
+      const isCloud = skill.fx === 'zombie-exploder-blast';
+      const fxNode = playLibraryFx(scene, this.body.x, this.body.y, skill.fx, {
+        depth: (this.body.depth || 0) + (isCloud ? -3 : 2),
         scale: Math.abs(this.body.scaleX || 1),
       });
+      if (isCloud) fxNode?.setAlpha?.(0.72);
     }
     scene?.events?.emit?.('boss-skill', {
       id: this.skin?.id || null,
@@ -754,13 +1089,30 @@ export class Zombie {
   }
 
   /**
-   * Contact DPS while biting a pet. Barricade DPS stays on contactDamage.
+   * Rationalized discrete contact bite damage against a field pet (~1 bite/sec).
+   * Avoids fractional per-frame ticks colliding with pet invulnerability frames
+   * while keeping Boss/Exploder bursts fair and readable.
    * @param {number} deltaSec
    * @returns {number}
    */
   petContactDamage(deltaSec) {
-    if (!this.alive || !this.petBiteTarget) return 0;
-    return this.dps * deltaSec + this._takeSkillBurst();
+    if (!this.alive || !this.petBiteTarget) {
+      this._petBiteCd = 0.25;
+      return 0;
+    }
+    let total = 0;
+    const rawBurst = this._takeSkillBurst();
+    if (rawBurst > 0) {
+      total += Math.min(35, Math.max(8, Math.round(rawBurst * 0.6)));
+    }
+    if (!Number.isFinite(this._petBiteCd)) this._petBiteCd = 0.25;
+    this._petBiteCd -= Math.max(0, Number(deltaSec) || 0);
+    if (this._petBiteCd <= 0) {
+      this._petBiteCd = 1.0;
+      const bite = Math.max(4, Math.min(22, Math.round((Number(this.dps) || 8) * 0.85)));
+      total += bite;
+    }
+    return total;
   }
 
   /**
@@ -788,6 +1140,28 @@ export class Zombie {
     if (!this.alive) return;
     const dur = Math.max(0, Number(durationMs) || 0);
     this._rootMs = Math.max(this._rootMs || 0, dur);
+  }
+
+  /**
+   * Mark zombie wet (from Water Cannon). Enables Lightning SHOCK combo.
+   * @param {number} durationMs
+   */
+  applyWet(durationMs) {
+    if (!this.alive) return;
+    const dur = Math.max(0, Number(durationMs) || 0);
+    this._wetMs = Math.max(this._wetMs || 0, dur);
+  }
+
+  isWet() {
+    return this.alive && (this._wetMs || 0) > 0;
+  }
+
+  isFrozen() {
+    return this.alive && (this._rootMs || 0) > 0;
+  }
+
+  isBurning() {
+    return this.alive && (this._burnLeft || 0) > 0;
   }
 
   /**
@@ -831,6 +1205,7 @@ export class Zombie {
     }
     if (this._hurtMs > 0) this._hurtMs = Math.max(0, this._hurtMs - dt);
     if (this._rootMs > 0) this._rootMs = Math.max(0, this._rootMs - dt);
+    if (this._wetMs > 0) this._wetMs = Math.max(0, this._wetMs - dt);
     if (!(this._burnLeft > 0) || !this.alive) return { gold: 0, kills: 0 };
     this._burnLeft -= dt;
     this._burnAcc += dt;
@@ -1043,21 +1418,62 @@ export class Zombie {
 
   /**
    * Deal contact DPS to barricade while stopped against it.
+   * Post-90s survivors and bosses continue dealing real wall damage until cleared!
    * @param {number} deltaSec
    * @returns {number} damage dealt this frame
    */
   contactDamage(deltaSec) {
-    if (!this.alive) return 0;
-    // The 90s clock is the survival test. Bodies already on the field
-    // still have to die before the win, but a bite after the clock does
-    // not chew the wall (no further spawns are queued past 90 either).
-    if (this.scene?.waveManager?.isTimeUp?.()) {
-      this._skillBurst = 0;
-      return 0;
-    }
+    if (this.scene?.ended) return 0;
     const burst = this.petBiteTarget ? 0 : this._takeSkillBurst();
+    if (!this.alive) return burst;
     if (!this.atBarricade) return burst;
     return this.dps * deltaSec + burst;
+  }
+
+  /**
+   * Shatter riot/trashcan armor and transition into the bare unarmored skin.
+   */
+  _shatterArmor() {
+    const spec = this.roleSpec;
+    const prevId = this.skin?.id;
+    this.armorHp = 0;
+    if (prevId && spec?.breakCue) {
+      this.scene?.audio?.playEnemyCue?.(prevId, spec.breakCue);
+    }
+    const breakAnim = spec?.breakAnim;
+    if (spec?.bareSkinId) {
+      const bare = resolveSpawnSkin(this.scene, spec.bareSkinId, this.variant);
+      if (bare) this.skin = bare;
+    }
+    if (spec?.bareSpeedMult) {
+      this.speed = Math.round(this.speed * spec.bareSpeedMult);
+    }
+    this.knockbackMult = 1;
+    if (breakAnim && this._animReady(breakAnim)) {
+      this.playShowcaseStrip(breakAnim);
+    } else {
+      this._syncLocomotion();
+    }
+    const tag = this.scene?.add?.text?.(this.x, this.visualTop - layoutPx(10), 'BREAK!', {
+      fontFamily: 'monospace, sans-serif',
+      fontSize: '15px',
+      fontStyle: 'bold',
+      color: '#ffd54f',
+      stroke: '#241404',
+      strokeThickness: 4,
+    });
+    if (tag) {
+      tag.setOrigin(0.5, 1).setDepth((this.body?.depth || 0) + 16);
+      this.scene?.tweens?.add?.({
+        targets: tag,
+        y: tag.y - layoutPx(24),
+        alpha: 0,
+        duration: 650,
+        onComplete: () => {
+          if (tag.active) tag.destroy();
+        },
+      });
+    }
   }
 
   /**
@@ -1069,9 +1485,39 @@ export class Zombie {
    */
   takeDamage(amount, hit = {}) {
     if (!this.alive) return false;
+    const scripted = hit?.feel === true;
+    const selfDestruct = hit?.kind === 'self-destruct';
+
+    // Armored shield absorption (riot / trashcan): light L1 shots chip armor,
+    // while charged L2/L3 waves or crits shred and shatter the shield!
+    if (!scripted && !selfDestruct && this.armorHp > 0 && amount > 0) {
+      const heavyHit =
+        (Number(hit?.charge) || 0) >= 2 ||
+        hit?.crit === true ||
+        hit?.kind === 'exploder-chain' ||
+        isOverkillHit(hit?.kind, amount);
+      const mult = heavyHit
+        ? (this.roleSpec?.heavyArmorMult ?? 2.4)
+        : (this.roleSpec?.lightArmorMult ?? 0.35);
+      const armorDmg = Math.max(2, Math.round(amount * mult));
+      this.armorHp -= armorDmg;
+      if (this.armorHp > 0) {
+        const chip = Math.max(1, Math.round(amount * 0.15));
+        this.hp = Math.max(1, this.hp - chip);
+        this._syncBars();
+        this._playHitFlash(hit?.flashMs);
+        this.scene?.audio?.playEnemyCue?.(this.skin?.id, 'hit');
+        this._playHurtStrip();
+        this._beginHurtSlow();
+        return false;
+      }
+      const overflow = Math.max(0, -this.armorHp);
+      this._shatterArmor();
+      amount = Math.max(2, Math.round(overflow * 0.5));
+    }
+
     this.hp -= amount;
     this._syncBars();
-    const scripted = hit?.feel === true;
     const showcaseAudio = !!(
       this.skin?.id &&
       this.scene?.demoEnemyId &&
@@ -1080,11 +1526,13 @@ export class Zombie {
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
+      if (selfDestruct) this.goldValue = 0;
       this._beginDeath(amount, hit);
       if (showcaseAudio) this.scene.audio?.playEnemyCue?.(this.skin.id, 'die');
       else if (!this.scene.audio?.playS4Vocal?.(this.skin?.id, 'death')
         && !this.scene.audio?.playProfessionDeath?.(this.skin?.id)) this.scene.audio?.playZombieDeath();
-      if (!scripted) this.scene.expOrbs?.onZombieDeath?.(this);
+      if (!scripted && !selfDestruct) this.scene.expOrbs?.onZombieDeath?.(this);
+      if (!scripted) this.scene?.onZombieRoleDeath?.(this, hit);
       return true;
     }
     this._playHitFlash(hit?.flashMs);
@@ -1279,6 +1727,7 @@ export class Zombie {
    * Delivery, chef, and nurse stay 4 @ 10. Other skins keep `{prefix}-hurt`.
    */
   _playHurtStrip() {
+    if (isGiantUnstoppable(this)) return false;
     const hurt = this._hurtAnimKey();
     if (!hurt) return false;
     return this.playShowcaseStrip(hurt);
@@ -1294,8 +1743,9 @@ export class Zombie {
     return this._animKey('hurt');
   }
 
-  /** Half march speed for the hurt window. Bite DPS does not read this. */
+  /** Half march speed for the hurt window. Unstoppable >128px giants ignore hurt slow. */
   _beginHurtSlow() {
+    if (isGiantUnstoppable(this)) return;
     this._hurtMs = ZOMBIE_HURT_MS;
   }
 
@@ -1312,8 +1762,8 @@ export class Zombie {
     this._flashToken = token;
     const juice = GAME_CONFIG.JUICE;
     const dur = Number(ms) > 0 ? Number(ms) : juice.HIT_FLASH_MS;
-    if (this._isSprite && typeof body.setTintFill === 'function') {
-      body.setTintFill(juice.HIT_FLASH_COLOR);
+    if (this._isSprite && typeof body.setTint === 'function') {
+      body.setTint(0xfff59d);
     } else if (typeof body.setFillStyle === 'function') {
       body.setFillStyle(juice.HIT_FLASH_COLOR);
       if (typeof body.setStrokeStyle === 'function') body.setStrokeStyle(1, juice.HIT_FLASH_COLOR);
@@ -1401,7 +1851,7 @@ export class Zombie {
    */
   _libraryDeathKey(overkill, hit) {
     if (!this._isSprite || !this.skin) return null;
-    if (overkill) {
+    if (overkill || this.roleSpec?.explodesOnDeath) {
       const blast = this._animKey('blast');
       if (this._animReady(blast)) return blast;
     }
@@ -1433,7 +1883,9 @@ export class Zombie {
    * @param {boolean} overkill
    */
   _playLibraryDeath(body, deathKey, overkill) {
-    if (overkill && deathKey === this._animKey('blast')) this._spawnBlastFx(body);
+    if ((overkill || this.roleSpec?.explodesOnDeath) && deathKey === this._animKey('blast')) {
+      this._spawnBlastFx(body);
+    }
     body.play(deathKey);
     // Overkill flash otherwise holds a white tint for the whole death strip.
     this.scene.time?.delayedCall?.(GAME_CONFIG.JUICE.HIT_FLASH_MS, () => {

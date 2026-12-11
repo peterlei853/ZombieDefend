@@ -20,8 +20,11 @@ export const DEPLOY_FPS = 12;
 export const DEPLOY_FRAMES = 8;
 export const DEPLOY_MS = (DEPLOY_FRAMES / DEPLOY_FPS) * 1000;
 
-/** Shop / arc order. Stage 1 playtest grants this whole list. */
+/** Shop / arc order. */
 export const OWNED_WEAPON_ORDER = ['water', 'sling', 'bubble', 'lightning', 'frost', 'flame'];
+
+/** New runs start with ONLY the hero's main gun (Water Cannon). Other guns are bought in the Shop. */
+export const STARTER_WEAPONS = ['water'];
 
 export const HERO_UNARMED = {
   idle: 'player-girl-idle',
@@ -66,8 +69,8 @@ export const WATER_FLOAT_EYE_Y = -48;
 export const FRONT_ARC = {
   1: [{ x: -36, y: WATER_FLOAT_EYE_Y }],
   2: [
-    { x: -36, y: -22 },
-    { x: -34, y: 8 },
+    { x: -38, y: WATER_FLOAT_EYE_Y },
+    { x: -26, y: -18 },
   ],
   3: [
     { x: -38, y: -30 },
@@ -130,7 +133,7 @@ export const FLAME_GROW_MS = 1100;
 export const WEAPON_TRAITS = {
   water: {
     id: 'water',
-    label: '1 weapon',
+    label: 'Water Cannon',
     profile: 'handgun',
     fireMs: 680,
     speed: 0.5,
@@ -257,7 +260,7 @@ export function orderWeapons(ids) {
  */
 export function grantStageWeapons(stage, owned) {
   const ordered = orderWeapons(owned);
-  if (stage === 1 || ordered.length === 0) return OWNED_WEAPON_ORDER.slice();
+  if (ordered.length === 0) return STARTER_WEAPONS.slice();
   return ordered;
 }
 

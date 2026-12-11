@@ -747,26 +747,25 @@ export const GAME_CONFIG = {
      * edge and never started the swing.
      */
     MELEE: {
-      DAMAGE: 8,
-      WINDUP_MS: 120,
+      DAMAGE: 12,
+      WINDUP_MS: 110,
       RECOVER_MS: 200,
-      GAP_MS: 260,
-      RANGE: 72,
-      Y_HALF: 28,
+      GAP_MS: 240,
+      RANGE: 64,
+      Y_HALF: 30,
       STEP_PX: 16,
-      /** One-frame faint fan in front of the swing. Set false to hide it. */
+      /** Visible elemental slash arc in front of the swing. Set false to hide it. */
       FAN: true,
-      FAN_MS: 16,
+      FAN_MS: 110,
     },
     /** Skill telegraph radii, field px. S3 is a forward half-screen rect. */
     SKILL_R: { s1: 56, s2: 112 },
     /**
-     * Leftward pet shove. Field px over ms. Not the handgun / pellet shove.
-     * 4 field px is 6 canvas px after LAYOUT_SCALE (1.6), inside the 4–8px
-     * on-zombie band.
+     * Leftward pet shove. Field px over ms. Distinct from gun knockback so
+     * pet strikes visibly shove non-boss zombies back.
      */
-    KNOCKBACK_PX: 4,
-    KNOCKBACK_MS: 150,
+    KNOCKBACK_PX: 14,
+    KNOCKBACK_MS: 130,
     /**
      * Ground tell before skill damage. Fully opaque for at least 220ms
      * (v0.29 floor; this hold is longer so the disc can be read), then

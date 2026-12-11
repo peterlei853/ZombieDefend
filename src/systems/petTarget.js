@@ -2,12 +2,25 @@ import { GAME_CONFIG } from '../data/GameConfig.js';
 import { barricadeXAtY, grassYMax, grassYMin, layoutPx } from './DepthView.js';
 
 /**
- * Pet target pick for v0.29.
- * Pressure sends every pet to the zombies nearest the fence.
- * Otherwise each pet prefers a lane 10–20% off the hero's west shot ray,
- * then a tier bias: T1 the healthier crowd, T2 a wounded finisher, T3 the breach.
- * Gold, shop, and the barricade halt do not read this.
+ * Smart Role-Based Pet Target AI (Round 3 Evolution):
+ * - Emergency Leak Interception: any zombie crossing mid-field toward the wall
+ *   gets top priority so no lane leaks unchallenged.
+ * - Role Specializations:
+ *   - Panda: Wall Guardian (strongest priority on rightmost / closest-to-wall threats)
+ *   - Lion: Boss & High-Threat Elite Hunter (prioritizes Bosses, Brutes, Riot, Nurses, Exploders)
+ *   - Phoenix & Dragon: Multi-Lane Breakers (spread across distinct lanes, anti-clumping)
  */
+
+const HIGH_THREAT_SKINS = new Set([
+  'lava-balon',
+  'steel-balam',
+  'brute',
+  'mech-giant',
+  'building-robot',
+  'riot',
+  'nurse',
+  'exploder',
+]);
 
 /** @param {{ x?: number, y?: number }} zombie */
 export function threatGap(zombie) {
@@ -56,46 +69,84 @@ function nearestWall(list, claimed) {
 }
 
 /**
- * @param {{ x: number, y: number, hp?: number, maxHp?: number }} zombie
- * @param {{ heroY: number, prefer: number, span: number, tier: number }} ctx
+ * @param {{ x: number, y: number, hp?: number, maxHp?: number, skin?: { id?: string, bossSkills?: any } }} zombie
+ * @param {{ heroY: number|null, preferY: number, span: number, tier: number, roleId: string|null }} ctx
  */
 function scoreThreat(zombie, ctx) {
-  const pets = GAME_CONFIG.PETS;
-  const dy = Math.abs(zombie.y - ctx.heroY) / ctx.span;
-  let score = 0;
-  if (dy >= pets.RAY_OFFSET_MIN && dy <= pets.RAY_OFFSET_MAX) score += 120;
-  else if (dy < pets.RAY_OFFSET_MIN) score -= 50;
-  else score += 30;
-  score -= (Math.abs(zombie.y - ctx.prefer) / ctx.span) * 40;
-  const hpRatio = zombie.maxHp > 0 ? Math.max(0, (zombie.hp ?? zombie.maxHp) / zombie.maxHp) : 1;
   const gap = threatGap(zombie);
-  if (ctx.tier >= 3) score += 80 - gap / layoutPx(12);
-  else if (ctx.tier === 2) score += (1 - hpRatio) * 55;
-  else score += hpRatio * 35;
-  score += Math.max(0, 16 - gap / layoutPx(40));
+  const skinId = zombie.skin?.id || '';
+  const isBoss = !!zombie.skin?.bossSkills || skinId === 'lava-balon' || skinId === 'steel-balam';
+  const isElite = isBoss || HIGH_THREAT_SKINS.has(skinId);
+  let score = 0;
+
+  // 1. Universal Leak Interception: zombies past mid-field (close to fence) get huge urgency!
+  const midFieldGap = layoutPx(360);
+  if (gap <= midFieldGap) {
+    score += 240 + ((midFieldGap - gap) / Math.max(1, midFieldGap)) * 180;
+  } else {
+    score += Math.max(0, 90 - gap / layoutPx(14));
+  }
+
+  // 2. Role Specialization
+  if (ctx.roleId === 'panda') {
+    // Wall Guardian: favors closest-to-fence threats, plus high urgency on Bosses!
+    score += Math.max(0, 220 - gap / layoutPx(5));
+    if (isBoss) score += 165;
+  } else if (ctx.roleId === 'lion') {
+    // Boss & Elite Hunter: locks onto Bosses, Brutes, Nurses, Exploders!
+    if (isBoss) score += 320;
+    else if (isElite) score += 155;
+    score += Math.min(80, (zombie.maxHp || 0) / 15);
+  } else if (ctx.roleId === 'dragon' || ctx.roleId === 'phoenix') {
+    // Multi-lane artillery: favor assigned lane band so squad spreads across top/mid/bottom!
+    const laneDist = Math.abs(zombie.y - ctx.preferY) / ctx.span;
+    score += (1 - Math.min(1, laneDist)) * 145;
+    if (isBoss) score += 195;
+  }
+
+  // 3. Mild tier preference (T2 finisher / T3 boss breaker)
+  const hpRatio = zombie.maxHp > 0 ? Math.max(0, (zombie.hp ?? zombie.maxHp) / zombie.maxHp) : 1;
+  if (ctx.tier === 2) score += (1 - hpRatio) * 35;
+  else if (ctx.tier >= 3 && isElite) score += 45;
+
   return score;
 }
 
 /**
  * @param {Array<{ alive?: boolean, body?: object, x: number, y: number, hp?: number, maxHp?: number }>|null|undefined} zombies
- * @param {{ heroY?: number|null, tier?: number, slot?: number, claimed?: Set<object>|null, pressure?: boolean|null }} [opts]
+ * @param {{ heroY?: number|null, tier?: number, slot?: number, roleId?: string|null, claimed?: Set<object>|null, pressure?: boolean|null }} [opts]
  */
 export function pickPetCombatTarget(zombies, opts = {}) {
-  const list = living(zombies);
-  if (!list.length) return null;
+  const raw = living(zombies);
+  if (!raw.length) return null;
+  const minGap = layoutPx(14);
+  const faceable = raw.filter((z) => threatGap(z) > minGap);
+  const list = faceable.length ? faceable : raw;
   const claimed = opts.claimed instanceof Set ? opts.claimed : null;
   const pressure = opts.pressure == null ? barricadePressureHigh(list) : !!opts.pressure;
-  const heroY = opts.heroY;
-  if (pressure || !Number.isFinite(heroY)) return nearestWall(list, claimed);
-  const span = Math.max(1, grassYMax() - grassYMin());
-  const sign = (Math.abs(opts.slot | 0) % 2 === 0) ? -1 : 1;
-  const prefer = heroY + sign * span * GAME_CONFIG.PETS.RAY_OFFSET;
+  if (pressure) return nearestWall(list, claimed);
+
+  const yMin = grassYMin();
+  const yMax = grassYMax();
+  const span = Math.max(1, yMax - yMin);
+  // Spread the 4 pet slots evenly across top, upper-mid, lower-mid, bottom lanes!
+  const slot = Math.abs(opts.slot | 0) % 4;
+  const laneFrac = [0.18, 0.72, 0.42, 0.85][slot];
+  const preferY = yMin + span * laneFrac;
+  const heroY = Number.isFinite(opts.heroY) ? opts.heroY : null;
   const tier = Number.isFinite(opts.tier) ? opts.tier : 1;
+  const roleId = typeof opts.roleId === 'string' ? opts.roleId : null;
+
   let best = null;
   let bestScore = -Infinity;
   for (const z of list) {
-    if (claimed?.has(z)) continue;
-    const score = scoreThreat(z, { heroY, prefer, span, tier });
+    let score = scoreThreat(z, { heroY, preferY, span, tier, roleId });
+    // Anti-clump penalty: avoid piling multiple pets on the same zombie when other threats exist!
+    if (claimed?.has(z) && list.length > claimed.size) {
+      const zSkin = z.skin?.id || '';
+      const isBoss = !!z.skin?.bossSkills || zSkin === 'lava-balon' || zSkin === 'steel-balam';
+      score -= isBoss ? 30 : 210;
+    }
     if (score > bestScore) {
       bestScore = score;
       best = z;

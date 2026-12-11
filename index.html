@@ -3,12 +3,73 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0b0f14" />
+  <meta name="robots" content="noindex, nofollow" />
   <title>ZombieDefend v0.36.33</title>
   <link rel="stylesheet" href="css/style.css" />
   <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
 </head>
 <body>
   <div id="game-host"></div>
-  <script type="module" src="src/main.js"></script>
+  <div id="token-gate" hidden aria-modal="true" role="dialog" aria-labelledby="token-gate-title">
+    <div class="token-card">
+      <div class="token-badge">🔒 PRIVATE PLAYTEST</div>
+      <h1 id="token-gate-title" class="token-title">ZombieDefend</h1>
+      <p class="token-sub">此版本僅限持有邀請 Token 的玩家試玩</p>
+      <form id="token-gate-form" class="token-form" autocomplete="off">
+        <input
+          id="token-gate-input"
+          class="token-input"
+          type="password"
+          placeholder="請輸入邀請 Token..."
+          autocomplete="off"
+          spellcheck="false"
+          required
+        />
+        <button class="token-btn" type="submit">解鎖開玩 ▶</button>
+      </form>
+      <div id="token-gate-error" class="token-error" aria-live="polite"></div>
+    </div>
+  </div>
+  <div id="rotate-overlay" aria-live="polite">
+    <div class="rotate-card">
+      <div class="rotate-icon">📱↻</div>
+      <div class="rotate-title">請將手機打橫遊玩</div>
+      <div class="rotate-sub">Rotate your phone to landscape for best controls</div>
+    </div>
+  </div>
+  <button id="fs-btn" type="button" aria-label="Fullscreen" title="全屏 / Fullscreen">⛶</button>
+  <script>
+    (function () {
+      var btn = document.getElementById('fs-btn');
+      var el = document.documentElement;
+      if (!btn || !el.requestFullscreen) {
+        if (btn) btn.style.display = 'none';
+      } else {
+        btn.addEventListener('click', function () {
+          if (!document.fullscreenElement) {
+            el.requestFullscreen().catch(function () {});
+          } else {
+            document.exitFullscreen().catch(function () {});
+          }
+        });
+      }
+      // iOS / Android first-touch audio unlock
+      var unlock = function () {
+        var g = window.__ZD_GAME;
+        var ctx = g && g.sound && g.sound.context;
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(function () {});
+      };
+      window.addEventListener('pointerdown', unlock, { passive: true });
+      window.addEventListener('touchstart', unlock, { passive: true });
+    })();
+  </script>
+  <script type="module">
+    import { bootWithAccessGate } from './src/config/accessGate.js';
+    bootWithAccessGate(() => import('./src/main.js'));
+  </script>
 </body>
 </html>

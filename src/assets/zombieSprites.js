@@ -179,6 +179,7 @@ export const ZOMBIE_LIBRARY_SKINS = {
   's4-construction': s4PartialSkin('s4-construction'),
   's4-schoolgirl': s4PartialSkin('s4-schoolgirl'),
   's4-salaryman': s4PartialSkin('s4-salaryman'),
+  's4-delivery': s4PartialSkin('s4-delivery'),
   /**
    * 92×92 padded cell (idle rotation was 64×64). Feet origin (0.5, 1).
    * PIXELLAB_HOOK: walk / attack / hurt / die1. Skill is skillAnim, not bossSkills.
@@ -258,6 +259,7 @@ export const ZOMBIE_BOSS_SKINS = {
      * PIXELLAB_HOOK: zombie-boss-lava-lava_slam / volcanic_breath / meteor_storm
      * and fx-slam / fx-breath / fx-meteor.
      */
+    castAura: 'vfx-boss-balun-skill',
     bossSkills: [
       {
         anim: 'zombie-boss-lava-lava_slam',
@@ -285,6 +287,8 @@ export const ZOMBIE_BOSS_SKINS = {
   'steel-balam': {
     id: 'steel-balam',
     facing: 'east',
+    noHurtKnockback: true,
+    castAura: 'vfx-boss-balam-skill',
     actions: {
       walk: 'zombie-boss-steel-walk',
       run: 'zombie-boss-steel-run',
@@ -292,6 +296,29 @@ export const ZOMBIE_BOSS_SKINS = {
       hurt: 'zombie-boss-steel-hurt',
       death: 'zombie-boss-steel-die1',
     },
+    bossSkills: [
+      {
+        anim: 'zombie-boss-steel-ground_smash',
+        cue: 'skill-ground_smash',
+        fx: 'zombie-boss-steel-fx-smash',
+        impactFrame: 6,
+        holdSec: 1.2,
+      },
+      {
+        anim: 'zombie-boss-steel-bio_acid_spit',
+        cue: 'skill-bio_acid_spit',
+        fx: 'zombie-boss-steel-fx-acid',
+        impactFrame: 4,
+        holdSec: 1.2,
+      },
+      {
+        anim: 'zombie-boss-steel-steel_whirlwind',
+        cue: 'skill-steel_whirlwind',
+        fx: 'zombie-boss-steel-fx-whirlwind',
+        impactFrame: 4,
+        holdSec: 1.2,
+      },
+    ],
   },
 };
 

@@ -69,20 +69,29 @@ import { preloadPlayerAssets, registerPlayerAnims } from '../assets/playerSprite
 import { preloadZombieAssets, registerZombieAnims } from '../assets/zombieSprites.js';
 import { createLibraryAnims, preloadLibrary, stageLibraryCategories } from '../assets/libraryAssets.js';
 import { drawCampusFill } from '../assets/campusFill.js';
-import { drawCampusBackdrop, drawExtraM2Sky } from '../assets/stageBackdrop.js';
+import { drawCampusBackdrop, drawExtraM2Sky, drawPixellabSky } from '../assets/stageBackdrop.js';
+import { PIXELLAB_KEYS } from '../assets/pixellabImported.js';
 import { tickHitlag } from '../systems/combatJuice.js';
 import { preloadGameAudio, SoundManager } from '../systems/SoundManager.js';
 import { libraryAsset, playLibraryFx } from '../assets/libraryAssets.js';
 import { spritesTouchAnyFrame } from '../systems/pixelTouch.js';
 import { pickPetTarget } from '../systems/ZombieAggro.js';
 import { ExpOrbManager } from '../systems/ExpOrbManager.js';
+import { LootDropManager } from '../systems/LootDropManager.js';
+import { BreakablePropManager } from '../systems/BreakablePropManager.js';
 import { PetEvolve, T2_COST, T3_COST } from '../systems/PetEvolve.js';
 import { PetDeployButton } from '../ui/PetDeployButton.js';
+import { WeaponHotbar } from '../ui/WeaponHotbar.js';
+import { ComboFeverHud } from '../systems/ComboFeverHud.js';
+import { achievementById, computeStageRank } from '../data/achievements.js';
+import { heroAttackPower, heroAttackSpeedMult, heroCritBonus, shopBonusWallHp } from '../data/shopList.js';
 import { separateFootprints } from '../systems/footprints.js';
 import { VocalAmbience } from '../systems/vocalAmbience.js';
 import { debugBgmEnabled } from '../debugBgm.js';
 import { debugExpEnabled, grantDebugExp } from '../debugExp.js';
-import { resolveOwnedWeapons } from '../assets/heroDeploy.js';
+import { OWNED_WEAPON_ORDER, WEAPON_TRAITS, resolveOwnedWeapons } from '../assets/heroDeploy.js';
+import { applyZombieRoleToSpawn } from '../data/zombieRoles.js';
+import { computePerkModifiers } from '../data/roguelikePerks.js';
 
 /**
  * Stage combat vertical slice — 2.5D side strip.
@@ -151,6 +160,7 @@ export default class StageScene extends Phaser.Scene {
 
   init(data) {
     this.stage = clampStage(data?.stage ?? this.registry.get('stage') ?? 1);
+    this.endless = !!data?.endless;
     this.playerCombat = playerCombatStats();
     // Purse for this attempt. Boot and Shop pass the gold the run starts
     // with. Kills add on top. Retry restores this value so a failed attempt
@@ -185,7 +195,16 @@ export default class StageScene extends Phaser.Scene {
     this._showcase = null;
     this._feelSkillCursor = 0;
     this.ownedWeapons = resolveOwnedWeapons(this.stage, carried, this.weaponImmerse);
+    const seedPets = Array.isArray(data?.ownedPets)
+      ? data.ownedPets
+      : this.registry.get('ownedPets');
+    this.ownedPets = Array.isArray(seedPets) ? [...new Set(seedPets)] : [];
     this.weaponUpgrades = { ...(data?.upgrades || this.registry.get('weaponUpgrades') || {}) };
+    this.perks = Array.isArray(data?.perks)
+      ? data.perks.slice()
+      : (this.registry.get('perks') || []).slice();
+    this.perkMods = computePerkModifiers(this.perks);
+    this.hyperBuffMs = 0;
 
     this.registry.set('stage', this.stage);
     this.registry.set('gold', this.gold);
@@ -195,7 +214,9 @@ export default class StageScene extends Phaser.Scene {
       this.registry.set('selectedPetSpriteKey', this.selectedPetSpriteKey);
     }
     this.registry.set('ownedWeapons', this.ownedWeapons);
+    this.registry.set('ownedPets', this.ownedPets);
     this.registry.set('weaponUpgrades', this.weaponUpgrades);
+    this.registry.set('perks', this.perks);
 
     this.ended = false;
     /** Opening tip swallows pathing until it is dismissed or the hold ends. */
@@ -205,6 +226,23 @@ export default class StageScene extends Phaser.Scene {
     this.zombies = [];
     /** Shuffled lane cycle so spawns spread across every guide before repeating. */
     this._laneCycle = { order: [] };
+    this._roleKillGold = 0;
+    this._clownSpawned = false;
+    this._clownTriggerSec = !this.demoEnemyId && this.stage >= 2 ? 36 + ((this.stage * 5) % 14) : null;
+    // Stage 3 & 4 unstoppable Brute elites + Stage 3 Steel-Balam mid-boss!
+    this._bruteTriggers = !this.demoEnemyId && (this.stage === 3 || this.stage === 4) ? [30, 66] : [];
+    this._steelBossState = !this.demoEnemyId && this.stage === 3 ? 'pending' : 'done';
+    // Stage 5 Boss reinforcement waves while Lava-Balon is alive (makes Stage 5 a true final wall!)
+    this._stage5ReinforceTriggers = !this.demoEnemyId && !this.endless && this.stage === 5 ? [38, 58, 78] : [];
+    // Endless Survival mode state (infinite escalating waves + boss every 55s + weapon airdrop every 25s)
+    this._endlessElapsed = 0;
+    this._endlessSpawnAcc = 0;
+    this._endlessNextBossSec = 55;
+    this._endlessNextAirdropSec = 25;
+    this._endlessBgIndex = 0;
+    this._endlessNextBgSec = 45;
+    this._pixellabSkyImg = null;
+    this._finalStandAnnounced = false;
   }
 
   preload() {
@@ -212,7 +250,7 @@ export default class StageScene extends Phaser.Scene {
     // after a cache miss without re-queueing keys that already exist.
     // Stage 5 needs Balun's sheets. A normal stage still skips bosses.
     const categories = stageLibraryCategories();
-    if (this.stage >= 5 && !categories.includes('bosses')) categories.push('bosses');
+    if ((this.stage >= 3 || this.endless) && !categories.includes('bosses')) categories.push('bosses');
     preloadLibrary(this, { categories });
     preloadPlayerAssets(this);
     preloadZombieAssets(this);
@@ -240,7 +278,7 @@ export default class StageScene extends Phaser.Scene {
     cam.setScroll(cameraScrollX(barricadeFocusX), 0);
 
     this.barricade = new Barricade(this, {
-      maxHp: BARRICADE_MAX_HP,
+      maxHp: BARRICADE_MAX_HP + (this.perkMods?.wallBonusHp || 0) + shopBonusWallHp(this.weaponUpgrades),
     });
     // Only the water gun floats in front of the girl. No racks, cradles, or other guns.
     this.fenceMounts = null;
@@ -256,6 +294,14 @@ export default class StageScene extends Phaser.Scene {
     });
     this.petEvolve = new PetEvolve(this);
     this.expOrbs = new ExpOrbManager(this, this.petEvolve);
+    this.lootDrops = new LootDropManager(this);
+    this.breakableProps = new BreakablePropManager(this);
+    if (!this.demoEnemyId) {
+      this.breakableProps.spawnForStage(this.stage, {
+        extraBarrels: this.perkMods?.extraBarrels || 0,
+        barrelDmgMult: this.perkMods?.barrelDmgMult || 1,
+      });
+    }
     this.defenders.petCombat?.setEvolve?.(this.petEvolve);
 
     // Solo arena keeps the wave tables on disk and simply does not queue them.
@@ -271,20 +317,55 @@ export default class StageScene extends Phaser.Scene {
     // Q still cycles the highlighted gun when the stage is not locked to water.
     const keyboard = this.input.keyboard;
     if (keyboard) {
+      const boundKeys = [];
       this._spaceKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
       keyboard.addCapture(Phaser.Input.Keyboard.KeyCodes.SPACE);
       // A click or SPACE that rises before update still counts as a press.
       this._spaceDownEdge = false;
-      this._spaceKey.on('down', () => {
+      const onSpaceDown = () => {
         this._spaceDownEdge = true;
-      });
+      };
+      this._spaceKey.on('down', onSpaceDown);
+      boundKeys.push([this._spaceKey, onSpaceDown]);
+
       this._cycleKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
-      this._cycleKey.on('down', () => this._toggleWeapon());
-      // One flinch: white fill, red fill, hurt strip. Does not restart mid-sequence.
-      this._hurtKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.H);
-      this._hurtKey.on('down', () => this._debugPetHurt());
-      this._lowHpKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.L);
-      this._lowHpKey.on('down', () => this._debugPetLowHp());
+      const onCycleDown = () => this._toggleWeapon();
+      this._cycleKey.on('down', onCycleDown);
+      boundKeys.push([this._cycleKey, onCycleDown]);
+
+      // Number keys 1–6 select each weapon slot directly on the horizontal hotbar
+      const numCodes = [
+        Phaser.Input.Keyboard.KeyCodes.ONE,
+        Phaser.Input.Keyboard.KeyCodes.TWO,
+        Phaser.Input.Keyboard.KeyCodes.THREE,
+        Phaser.Input.Keyboard.KeyCodes.FOUR,
+        Phaser.Input.Keyboard.KeyCodes.FIVE,
+        Phaser.Input.Keyboard.KeyCodes.SIX,
+      ];
+      numCodes.forEach((code, idx) => {
+        if (code == null) return;
+        const k = keyboard.addKey(code);
+        const onNum = () => this._selectWeaponSlot(idx);
+        k.on('down', onNum);
+        boundKeys.push([k, onNum]);
+      });
+
+      // Debug-only keys: strictly gated behind URL query flags so live play cannot misfire.
+      if (petHurtDebugRequested()) {
+        this._hurtKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.H);
+        const onHurtDown = () => this._debugPetHurt();
+        this._hurtKey.on('down', onHurtDown);
+        boundKeys.push([this._hurtKey, onHurtDown]);
+      }
+      if (petLowHpDebugRequested()) {
+        this._lowHpKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.L);
+        const onLowHpDown = () => this._debugPetLowHp();
+        this._lowHpKey.on('down', onLowHpDown);
+        boundKeys.push([this._lowHpKey, onLowHpDown]);
+      }
+      this.events.once('shutdown', () => {
+        for (const [k, fn] of boundKeys) k?.off?.('down', fn);
+      });
     }
     if (petHurtDebugRequested()) {
       this.time.delayedCall(400, () => this._debugPetHurt());
@@ -313,16 +394,40 @@ export default class StageScene extends Phaser.Scene {
     this.touchControls = new VirtualControls(this);
     this.defenders.touchControls = this.touchControls;
     this.vocals = new VocalAmbience();
-    this.petHud = new PetDeployButton(this, {
-      petId: this.selectedPetId,
-      views: () => this.defenders.petCombat?.portraitViews() || [],
-      onToggle: () => this._toggleSelectedPet(),
+    this.petHud = this.ownedPets.length > 0
+      ? new PetDeployButton(this, {
+          petId: this.ownedPets[0],
+          petIds: this.ownedPets,
+          views: () => this.defenders.petCombat?.portraitViews() || [],
+          onToggle: () => {},
+        })
+      : null;
+    this.weaponHotbar = new WeaponHotbar(this, {
+      ownedWeapons: this.ownedWeapons,
+      upgrades: this.weaponUpgrades,
+      activeSubId: this.defenders?.subWeaponId || null,
+      onSelect: (_id, idx) => this._selectWeaponSlot(idx),
     });
+    this.comboHud = new ComboFeverHud(this);
+    // Auto-deploy ALL pets purchased in the Shop (or unlocked via Z secret) right at stage start!
+    if (!this.demoEnemyId && !this.enemyFeel && this.ownedPets.length > 0) {
+      for (const petId of this.ownedPets) {
+        this.defenders?.summonPetById?.(petId, this.zombies);
+      }
+    }
     this.events.once('shutdown', () => {
       this.petHud?.destroy();
       this.petHud = null;
+      this.weaponHotbar?.destroy();
+      this.weaponHotbar = null;
+      this.comboHud?.destroy();
+      this.comboHud = null;
       this.expOrbs?.clearAll();
+      this.lootDrops?.clearAll();
+      this.breakableProps?.clearAll();
       this.petEvolve?.resetStage();
+      this.defenders?.destroy();
+      this.defenders = null;
     });
     this.audio.startStageBgm();
 
@@ -1122,8 +1227,44 @@ export default class StageScene extends Phaser.Scene {
     this.defenders?.petCombat?.debugLowHp?.(anchor);
   }
 
-  /** Handgun ↔ shotgun. Shared by SPACE and the touch SWAP button. */
+  /** Select weapon slot 0–5 (keys 1–6 or horizontal hotbar click). */
+  _selectWeaponSlot(slotIndex) {
+    const id = OWNED_WEAPON_ORDER[slotIndex];
+    if (!id || !this.defenders) return;
+    const res = this.defenders.selectSubWeapon(id);
+    const p = this.defenders.player;
+    if (!res.ok) {
+      if (p) showDamageText(this, p.x, p.y - layoutPx(54), 'LOCKED', '#90a4ae');
+      return;
+    }
+    this.hudWeapon?.setText(this._weaponName());
+    this._reflowHud();
+    this.weaponHotbar?.refresh(this.defenders.subWeaponId);
+    this.audio?.playWeaponSwap();
+    const label = (WEAPON_TRAITS[id]?.label || id).toUpperCase();
+    if (p) {
+      const msg = id === 'water' ? 'MAIN: WATER CANNON' : `SUB: ${label}`;
+      showDamageText(this, p.x, p.y - layoutPx(54), msg, id === 'water' ? '#81d4fa' : '#ffe066');
+    }
+  }
+
+  /** Cycle support sub-weapon (dual loadout) or toggle legacy handgun ↔ shotgun. */
   _toggleWeapon() {
+    if (this.defenders?.dualLoadout) {
+      const nextSub = this.defenders.cycleSubWeapon();
+      if (nextSub) {
+        this.hudWeapon?.setText(this._weaponName());
+        this._reflowHud();
+        this.weaponHotbar?.refresh(nextSub);
+        this.audio?.playWeaponSwap();
+        const label = WEAPON_TRAITS[nextSub]?.label || nextSub;
+        const p = this.defenders.player;
+        if (p) {
+          showDamageText(this, p.x, p.y - layoutPx(54), `SUB: ${label.toUpperCase()}`, '#80deea');
+        }
+      }
+      return;
+    }
     if (this.defenders?.waterLocked) return;
     this.defenders.weapons.toggleWeapon();
     this.hudWeapon?.setText(this._weaponName());
@@ -1131,8 +1272,16 @@ export default class StageScene extends Phaser.Scene {
     this.audio?.playWeaponSwap();
   }
 
-  /** Short weapon name. The icon sits beside it, so the "Weapon:" prefix is dropped. */
+  /** Short weapon name. In dual mode shows Water Cannon + active Support Sub-Weapon. */
   _weaponName() {
+    if (this.defenders?.dualLoadout) {
+      const subId = this.defenders.subWeaponId;
+      if (subId) {
+        const subLabel = (WEAPON_TRAITS[subId]?.label || subId).toUpperCase();
+        return `WATER + ${subLabel} [Q]`;
+      }
+      return 'WATER CANNON';
+    }
     const skin = this.defenders?.weapons?.getSkin?.();
     if (skin?.label) return skin.label;
     return this.defenders?.weapons?.weapon || '';
@@ -1187,6 +1336,12 @@ export default class StageScene extends Phaser.Scene {
     // PIXELLAB_HOOK: extra bg-m2-* sky. Campus ground layers stay.
     // Does not replace the five cataloged M2 plates.
     drawExtraM2Sky(this, this.stage);
+    // Curated PixelLab apocalyptic backdrops for Stages 2–5 and Endless Survival
+    if (this.endless || this.stage >= 2) {
+      const idx = this.endless ? 0 : this.stage - 2;
+      const res = drawPixellabSky(this, idx);
+      this._pixellabSkyImg = res?.img || null;
+    }
     // PIXELLAB_HOOK: recommended campus paths, façades, and street props.
     // Decorative. No collision, gold, or save behavior.
     drawCampusFill(this);
@@ -1195,13 +1350,49 @@ export default class StageScene extends Phaser.Scene {
   _buildHud() {
     const d = HUD_DEPTH;
     const barY = 22;
-    // Heart + player frame. The defender has no HP pool, so this fill stays full.
+    // Sleek full-width dark translucent HUD strip so top stats stay razor-sharp over bright neon skies!
+    this.add
+      .rectangle(GAME_WIDTH / 2, 31, GAME_WIDTH, 62, 0x070c14, 0.76)
+      .setScrollFactor(0)
+      .setDepth(d);
+    this.add
+      .rectangle(GAME_WIDTH / 2, 62, GAME_WIDTH, 2, 0x4fc3f7, 0.45)
+      .setScrollFactor(0)
+      .setDepth(d + 1);
+    // Phase 4 HUD: top-left HP bar tracks real Barricade (Wall) HP + Water Charge tier gauge.
     addKitImage(this, 26, barY, UI.heart, { depth: d + 4, scrollFactor: 0 });
     this.playerHp = new KitHpBar(this, 'player', 174, barY, {
       scrollFactor: 0,
       depth: d + 2,
       ratio: 1,
     });
+
+    // Water Cannon Charge Gauge (L1 / L2 / L3) beside Wall HP bar
+    const chargeX = 338;
+    const chargeW = 132;
+    this._chargeBg = this.add
+      .rectangle(chargeX + chargeW / 2, barY, chargeW, 12, 0x0d1924, 0.88)
+      .setStrokeStyle(1.5, 0x4fc3f7, 0.85)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    this._chargeFg = this.add
+      .rectangle(chargeX + 2, barY, chargeW - 4, 8, 0x4fc3f7, 1)
+      .setOrigin(0, 0.5)
+      .setScale(0.001, 1)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
+    this._chargeLabel = this.add
+      .text(chargeX + chargeW + 8, barY, 'WATER L1', {
+        fontFamily: 'monospace',
+        fontSize: '13px',
+        color: '#81d4fa',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0, 0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
 
     const rowY = 58;
     const textOpts = { size: 16, originX: 0, originY: 0.5, depth: d + 3 };
@@ -1213,14 +1404,27 @@ export default class StageScene extends Phaser.Scene {
       font: FONT_GOLD,
     });
     this.hudWeapon = addKitText(this, 16, rowY, this._weaponName(), textOpts);
+    this.hudWeapon?.setInteractive?.({ useHandCursor: true })?.on?.('pointerdown', () => this._toggleWeapon());
     this.hudBarricade = addKitText(this, 16, rowY, `WALL ${BARRICADE_MAX_HP}`, textOpts);
-    this.hudCrit = addKitText(this, 16, rowY + 22, playerCombatHudLabel(this.playerCombat), {
-      font: FONT_TINY,
-      size: 14,
-      originX: 0,
-      originY: 0.5,
-      depth: d + 3,
-    });
+    const liveAtk = heroAttackPower(this.weaponUpgrades);
+    const liveCrit = Math.round((0.05 + heroCritBonus(this.weaponUpgrades)) * 100);
+    const liveSpd = Math.round(heroAttackSpeedMult(this.weaponUpgrades) * 100);
+    this.add
+      .rectangle(16 + 132, rowY + 24, 264, 20, 0x0b1018, 0.78)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    this.hudCrit = this.add
+      .text(22, rowY + 24, `ATK ${liveAtk}  |  CRIT ${liveCrit}%  |  SPD ${liveSpd}%`, {
+        fontFamily: 'monospace',
+        fontSize: '12px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0, 0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
     this.hudStage = addKitText(this, GAME_WIDTH - 12, rowY, `v${APP_VERSION} STAGE ${this.stage}`, {
       font: FONT_TINY,
       size: 16,
@@ -1281,27 +1485,88 @@ export default class StageScene extends Phaser.Scene {
   }
 
   /**
-   * @param {{ icon?: string, title?: string, sub?: string, zh?: string, hold?: number, y?: number, panel?: string, onParchment?: boolean, titleSize?: number, lockMove?: boolean }} opts
+   * @param {{ icon?: string, title?: string, sub?: string, zh?: string, hold?: number, holdMs?: number, y?: number, panel?: string, onParchment?: boolean, titleSize?: number, lockMove?: boolean, ribbon?: boolean, accent?: number }} opts
    */
   _showBanner(opts) {
     this._clearBanner();
     const lockMove = !!opts.lockMove;
     this._tipLocksMove = lockMove;
-    this._banner = showKitBanner(this, {
-      x: GAME_WIDTH / 2,
-      y: opts.y ?? 230,
-      depth: HUD_DEPTH + 40,
-      ...opts,
-      onDismiss: lockMove ? () => this._dismissTip() : undefined,
-    });
-    if (opts.hold > 0) {
-      this._bannerTimer = this.time.delayedCall(opts.hold, () => {
+    const hold = opts.hold ?? opts.holdMs ?? 0;
+
+    if (opts.ribbon) {
+      const bossAlive =
+        !!this.comboHud?.bossVisible ||
+        this.zombies?.some?.((z) => z?.alive && (z.skin?.id === 'steel-balam' || z.skin?.id === 'lava-balon'));
+      const feverUp = !!this.comboHud?._feverToastActive;
+      const baseRibbonY = bossAlive ? 156 : 114;
+      const ry = opts.y ?? (feverUp ? baseRibbonY + 56 : baseRibbonY);
+      const accent = opts.accent ?? 0xffd54f;
+      const w = 440;
+      const h = opts.zh ? 46 : 34;
+      const d = HUD_DEPTH + 40;
+      const bg = this.add
+        .rectangle(GAME_WIDTH / 2, ry, w, h, 0x0a101a, 0.84)
+        .setStrokeStyle(2, accent, 0.95)
+        .setScrollFactor(0)
+        .setDepth(d);
+      const titleNode = this.add
+        .text(GAME_WIDTH / 2, opts.zh ? ry - 9 : ry, opts.title || '', {
+          fontFamily: 'sans-serif',
+          fontSize: '18px',
+          color: accent === 0xff5252 ? '#ff8a80' : accent === 0x4fc3f7 ? '#81d4fa' : '#ffe082',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 4,
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(d + 1);
+      const objects = [bg, titleNode];
+      if (opts.zh) {
+        const subNode = this.add
+          .text(GAME_WIDTH / 2, ry + 11, opts.zh, {
+            fontFamily: 'sans-serif',
+            fontSize: '13px',
+            color: '#f5f5f5',
+            fontStyle: 'bold',
+            stroke: '#000000',
+            strokeThickness: 3,
+          })
+          .setOrigin(0.5)
+          .setScrollFactor(0)
+          .setDepth(d + 1);
+        objects.push(subNode);
+      }
+      const ribbonBanner = {
+        dead: false,
+        objects,
+        destroy() {
+          if (this.dead) return;
+          this.dead = true;
+          for (const obj of objects) obj?.destroy?.();
+        },
+      };
+      this._banner = ribbonBanner;
+      bg.setScale(0.86, 1);
+      this.tweens?.add?.({ targets: bg, scaleX: 1, duration: 140, ease: 'Back.easeOut' });
+    } else {
+      this._banner = showKitBanner(this, {
+        x: GAME_WIDTH / 2,
+        y: opts.y ?? 230,
+        depth: HUD_DEPTH + 40,
+        ...opts,
+        onDismiss: lockMove ? () => this._dismissTip() : undefined,
+      });
+    }
+
+    if (hold > 0) {
+      this._bannerTimer = this.time.delayedCall(hold, () => {
         const banner = this._banner;
         if (!banner || banner.dead) return;
         this.tweens.add({
           targets: banner.objects,
           alpha: 0,
-          duration: 280,
+          duration: 240,
           onComplete: () => {
             if (this._banner === banner) this._clearBanner();
             else banner.destroy();
@@ -1331,11 +1596,29 @@ export default class StageScene extends Phaser.Scene {
     this.hudBarricade.setText(`WALL ${Math.ceil(this.barricade.hp)}`);
     this.hudGold.setText(`GOLD ${this.gold}`);
     this.hudWeapon.setText(this._weaponName());
-    this.playerHp?.setRatio(1);
-    // Wave 3+ hangs the 384×192 panels. Ratio stays full; HP is unchanged.
+    const wallRatio = BARRICADE_MAX_HP > 0 ? Math.max(0, Math.min(1, this.barricade.hp / BARRICADE_MAX_HP)) : 0;
+    this.playerHp?.setRatio(wallRatio);
     this.playerHp?.setWave(wave);
     this.barricade?.setHudWave(wave);
-    const iconKey = this.defenders.weapons.getSkin?.()?.icon;
+
+    // Update live Water Cannon charge bar (L1 cyan -> L2 gold -> L3 red)
+    const charge = this.defenders?.weapons?.getWaterChargeInfo?.();
+    if (charge && this._chargeFg && this._chargeLabel) {
+      const fillRatio = charge.active ? Math.max(0.06, charge.ratio) : 0.001;
+      const tierCol = charge.tier >= 3 ? 0xff5252 : charge.tier === 2 ? 0xffd54f : 0x4fc3f7;
+      const textCol = charge.tier >= 3 ? '#ff8a80' : charge.tier === 2 ? '#ffe082' : '#81d4fa';
+      const label = charge.active
+        ? (charge.tier >= 3 ? 'WATER L3 MAX!' : `WATER L${charge.tier}`)
+        : 'WATER READY';
+      this._chargeFg.setScale(fillRatio, 1);
+      this._chargeFg.setFillStyle(tierCol, 1);
+      this._chargeBg?.setStrokeStyle?.(1.5, tierCol, charge.active ? 1 : 0.6);
+      if (this._chargeLabel.text !== label) this._chargeLabel.setText(label);
+      this._chargeLabel.setColor(textCol);
+      this.touchControls?.updateCharge?.(charge);
+    }
+    const subId = this.defenders?.dualLoadout ? this.defenders.subWeaponId : null;
+    const iconKey = subId ? `icon-${subId}` : this.defenders.weapons.getSkin?.()?.icon;
     if (this.hudWeaponIcon && iconKey && this.textures.exists(iconKey)) {
       this.hudWeaponIcon.setTexture(iconKey);
     }
@@ -1352,10 +1635,12 @@ export default class StageScene extends Phaser.Scene {
         icon: UI.wave,
         title: `WAVE ${wave}`,
         zh: this._narrationLive ? waveCallout(wave) : `第${wave}波`,
-        hold: 2400,
-        y: 230,
+        hold: 1500,
+        ribbon: !bossCall,
+        accent: wave >= 3 ? 0xffab40 : 0xffd54f,
+        y: bossCall ? 230 : undefined,
         // PIXELLAB_HOOK: ui-banner-boss-intro on the stage 5 boss wave.
-        // ui-banner-boss-warning stays cataloged. Other waves keep ui-toast-panel.
+        // ui-banner-boss-warning stays cataloged. Other waves use sleek arcade ribbon.
         panel: bossCall ? RUKU_UI.bossIntro : undefined,
       });
       if (this._nurseWave != null && wave === this._nurseWave) {
@@ -1405,6 +1690,44 @@ export default class StageScene extends Phaser.Scene {
     for (const intent of due) {
       this._spawnZombie(intent);
     }
+    if (
+      !this._clownSpawned &&
+      this._clownTriggerSec != null &&
+      this.waveManager.getElapsed() >= this._clownTriggerSec
+    ) {
+      this._clownSpawned = true;
+      this._spawnTreasureClown();
+    }
+    // Stage 3 & 4 Brute unstoppable juggernaut elites
+    const elapsedNow = this.waveManager.getElapsed();
+    while (this._bruteTriggers.length > 0 && elapsedNow >= this._bruteTriggers[0]) {
+      this._bruteTriggers.shift();
+      this._spawnBruteElite();
+    }
+    // Stage 3 Mid-Boss: Steel-Balam warning at 46s -> spawns 1.8s later at 47.8s!
+    if (this._steelBossState === 'pending' && elapsedNow >= 46) {
+      this._steelBossState = 'warned';
+      this._clearBanner();
+      this.audio?.playUiWave?.();
+      this.comboHud?.triggerBossAlarm?.();
+      this._showBanner({
+        icon: UI.wave,
+        title: 'MID-BOSS: STEEL BALAM',
+        zh: '⚠ 鋼鐵巴蘭重裝進場！善用蓄力 L3 破盾！',
+        hold: 1800,
+        ribbon: true,
+        accent: 0xff5252,
+      });
+    } else if (this._steelBossState === 'warned' && elapsedNow >= 47.8) {
+      this._steelBossState = 'spawned';
+      this._spawnSteelBalamBoss();
+    }
+    // Stage 5 Boss reinforcement waves (every 20s while Lava-Balon is alive)
+    while (this._stage5ReinforceTriggers.length > 0 && elapsedNow >= this._stage5ReinforceTriggers[0]) {
+      this._stage5ReinforceTriggers.shift();
+      const bossAlive = this.zombies.some((z) => z?.alive && z.skin?.id === 'lava-balon');
+      if (bossAlive) this._spawnStage5Reinforcements();
+    }
 
     // Zombies move / contact DPS — per-zombie contactXAt(y) matches slanted posts.
     // A pet in front of the fence is bitten instead. The halt itself is unchanged.
@@ -1429,9 +1752,7 @@ export default class StageScene extends Phaser.Scene {
         z.addBarricadeDmg(dealt);
       }
       const beat = z.consumeAttackBeat();
-      // After the clock, contactDamage is already 0. Swallow the wall
-      // flash too so leftovers do not look like they are still eating the posts.
-      if (beat && !z.petBiteTarget && !this.waveManager?.isTimeUp?.()) attackBeats.push(z);
+      if (beat && !z.petBiteTarget) attackBeats.push(z);
     }
     let destroyed = false;
     if (barricadeDmg > 0) {
@@ -1460,14 +1781,26 @@ export default class StageScene extends Phaser.Scene {
       this.defenders.waterHeld = shoot;
     }
     const petGain = this.defenders.update(deltaMs, this.zombies);
-    const hitGain = this.defenders.resolveHits(this.zombies);
-    const gold = statusGold + (petGain?.gold || 0) + (hitGain?.gold || 0);
+    const hitGain = this.defenders.resolveHits(
+      this.zombies,
+      this.breakableProps?.livingProps() || []
+    );
+    const lootGold = this.lootDrops?.update(deltaMs, this.defenders?.player) || 0;
+    const propGold = this.breakableProps?.consumePendingGold?.() || 0;
+    const chainGold = this._roleKillGold || 0;
+    this._roleKillGold = 0;
+    const rawGold = statusGold + (petGain?.gold || 0) + (hitGain?.gold || 0) + lootGold + propGold + chainGold;
+    const feverGoldMul = this.comboHud?.feverActive ? 1.5 : 1;
+    const gold = rawGold > 0 ? Math.max(1, Math.round(rawGold * (this.perkMods?.goldMult || 1) * feverGoldMul)) : 0;
+    const frameKills = (petGain?.kills || 0) + (hitGain?.kills || 0);
+    if (frameKills > 0) this.comboHud?.recordKills?.(frameKills);
+    if (this.hyperBuffMs > 0) this.hyperBuffMs = Math.max(0, this.hyperBuffMs - deltaMs);
     if (gold > 0) {
       this.gold += gold;
       this.registry.set('gold', this.gold);
       this.audio?.playCoin();
     }
-    this.expOrbs?.update(deltaMs, this.defenders.fieldPets());
+    this.expOrbs?.update(deltaMs, this.defenders.fieldPets(), this.defenders?.player);
     this._separateFeet();
     this.vocals?.update(this, this.zombies, this.time?.now ?? 0);
 
@@ -1478,15 +1811,28 @@ export default class StageScene extends Phaser.Scene {
 
     this._refreshHud();
     this.petHud?.update(deltaMs);
+    this.comboHud?.update(deltaMs, this.zombies);
+    if (!this.demoEnemyId) this.breakableProps?.update?.(deltaSec);
+    if (this.endless) this._tickEndless(deltaSec);
     applyHpBarDensity(this.zombies);
     this._syncControlFade();
 
-    // Win check. The solo arena stays up so a tuning page is not sent to the shop.
-    if (!this.demoEnemyId && this.waveManager.isTimeUp()) {
+    // Win check (disabled in Endless Survival mode — survive as long as you can!).
+    if (!this.demoEnemyId && !this.endless && this.waveManager.isTimeUp()) {
       const anyAlive = this.zombies.some((z) => z.alive);
       const anyQueued = this.waveManager.getRemainingToSpawn() > 0;
       if (!anyAlive && !anyQueued) {
         this._onWin();
+      } else if (anyAlive && !this._finalStandAnnounced) {
+        this._finalStandAnnounced = true;
+        this._showBanner({
+          icon: UI.wave,
+          title: 'FINAL STAND',
+          zh: '最後防線・清剿殘敵！',
+          hold: 1650,
+          ribbon: true,
+          accent: 0x4fc3f7,
+        });
       }
     }
   }
@@ -1507,6 +1853,11 @@ export default class StageScene extends Phaser.Scene {
     if (shown >= 1) {
       showDamageText(this, x - layoutPx(10), y - layoutPx(18), shown, DAMAGE_COLORS.barricade);
     }
+    // Perk: Frost Thorns — chance to freeze attacker when wall is struck
+    if ((this.perkMods?.frostWallChance || 0) > 0 && Math.random() < this.perkMods.frostWallChance) {
+      z.applyRoot?.(1200);
+      showDamageText(this, z.x, (z.visualTop ?? z.y) - layoutPx(14), 'FROST!', '#b3e5fc');
+    }
   }
 
   /** GO! / Back! for the Architect-selected pet. Other party slots stay in bed. */
@@ -1514,7 +1865,21 @@ export default class StageScene extends Phaser.Scene {
     const index = Math.max(0, PET_SELECT_ROSTER.findIndex((pet) => pet.id === this.selectedPetId));
     const idle = this.selectedPetSpriteKey || spriteKeyForPet(this.selectedPetId);
     this.defenders?.petCombat?.setBabyIdleKey?.(index, idle);
+    // Perk: Field Repair — recalling a wounded pet (<50% HP) repairs the wall!
+    const preView = this.defenders?.petCombat?.portraitViews?.()?.find((v) => v.id === this.selectedPetId);
     const result = this.defenders?.summonPet(index, this.zombies);
+    if (
+      result?.action === 'recall' &&
+      preView &&
+      preView.hp < 0.5 &&
+      (this.perkMods?.fieldRepairHp || 0) > 0 &&
+      this.barricade
+    ) {
+      const heal = this.perkMods.fieldRepairHp;
+      this.barricade.hp = Math.min(this.barricade.maxHp, this.barricade.hp + heal);
+      const p = this.defenders?.player;
+      if (p) showDamageText(this, p.x, p.y - layoutPx(52), `+${heal} WALL`, '#69f0ae');
+    }
     this._notePetOrder(result);
   }
 
@@ -1561,8 +1926,15 @@ export default class StageScene extends Phaser.Scene {
 
   _spawnZombie(intent) {
     const y = takeEvenLaneY(this._laneCycle);
-    const arch = intent.archetype;
-    // Variant is a spawn hook. HP / speed / DPS stay on the wave row.
+    const rawArch = intent.archetype;
+    // Mix S4 Delivery variant into Stage 2-3 delivery spawns for extra visual variety
+    const archInput =
+      (this.stage === 2 || this.stage === 3) &&
+      rawArch?.skin === 'delivery' &&
+      Math.random() < 0.45
+        ? { ...rawArch, skin: 's4-delivery' }
+        : rawArch;
+    const arch = applyZombieRoleToSpawn(archInput);
     const z = new Zombie(this, {
       x: 0,
       y,
@@ -1573,12 +1945,401 @@ export default class StageScene extends Phaser.Scene {
       variant: arch.variant,
       skin: arch.skin,
       gold: arch.gold,
+      roleSpec: arch.roleSpec,
     });
     // Inset by the measured half-body so the left edge does not crop it.
     // A short X stagger keeps a same-lane pair from sharing a sole at spawn.
     const stagger = (this.zombies.length % 4) * layoutPx(28);
     z.placeAt(zombieSpawnWorldX(z.displayHalf) - stagger);
     this.zombies.push(z);
+    return z;
+  }
+
+  /**
+   * Bonus mid-stage Treasure Clown (`clown`) on Stages 2–5.
+   * Killing it bursts a fountain of collectible coins and gems.
+   */
+  _spawnTreasureClown() {
+    const wave = this.waveManager?.getCurrentWave?.() || 2;
+    const baseHp = 55 + this.stage * 28;
+    const arch = applyZombieRoleToSpawn({
+      hp: baseHp,
+      speed: 38,
+      dps: 4 + this.stage,
+      gold: 25,
+      variant: 'runner',
+      skin: 'clown',
+    });
+    const y = takeEvenLaneY(this._laneCycle);
+    const clown = new Zombie(this, {
+      x: 0,
+      y,
+      hp: arch.hp,
+      speed: arch.speed,
+      dps: arch.dps,
+      wave,
+      variant: arch.variant,
+      skin: 'clown',
+      gold: arch.gold,
+      roleSpec: arch.roleSpec,
+    });
+    clown.placeAt(zombieSpawnWorldX(clown.displayHalf));
+    this.zombies.push(clown);
+    showDamageText(this, clown.x, clown.y - layoutPx(46), '追我吖笨～', '#ffe066');
+    if (this._narrationLive) {
+      this._narration?.say('clown', '小丑喪屍亂入！趁佢未走甩快啲打爆佢拎寶石！', { refresh: true });
+    }
+  }
+
+  /**
+   * Unstoppable Brute juggernaut elite on Stages 3–4.
+   * Never knocked back; pressures the front line and drops bonus gold/pickups.
+   */
+  _spawnBruteElite() {
+    const wave = this.waveManager?.getCurrentWave?.() || 2;
+    const baseHp = this.stage >= 4 ? 240 : 205;
+    const arch = applyZombieRoleToSpawn({
+      hp: baseHp,
+      speed: 36,
+      dps: 14 + this.stage * 2,
+      gold: 30,
+      variant: 'tank',
+      skin: 'brute',
+    });
+    const y = takeEvenLaneY(this._laneCycle);
+    const brute = new Zombie(this, {
+      x: 0,
+      y,
+      hp: arch.hp,
+      speed: arch.speed,
+      dps: arch.dps,
+      wave,
+      variant: arch.variant,
+      skin: 'brute',
+      gold: arch.gold,
+      roleSpec: arch.roleSpec,
+    });
+    brute.placeAt(zombieSpawnWorldX(brute.displayHalf));
+    this.zombies.push(brute);
+  }
+
+  /**
+   * Stage 3 Mid-Boss Difficulty Wall: Steel-Balam (鋼鐵巴蘭).
+   * 3200 HP + ~900 Steel Armor Shield (~4100 EHP), 28 DPS, 3 boss skills.
+   */
+  _spawnSteelBalamBoss() {
+    const wave = this.waveManager?.getCurrentWave?.() || 3;
+    const arch = applyZombieRoleToSpawn({
+      hp: 3200,
+      speed: 26,
+      dps: 28,
+      gold: 50,
+      variant: 'tank',
+      skin: 'steel-balam',
+    });
+    const y = (grassYMin() + grassYMax()) / 2;
+    const boss = new Zombie(this, {
+      x: 0,
+      y,
+      hp: arch.hp,
+      speed: arch.speed,
+      dps: arch.dps,
+      wave,
+      variant: arch.variant,
+      skin: 'steel-balam',
+      gold: arch.gold,
+      roleSpec: arch.roleSpec,
+    });
+    boss.placeAt(zombieSpawnWorldX(boss.displayHalf));
+    this.zombies.push(boss);
+    if (this._narrationLive) {
+      this._narration?.say('steel-balam', '鋼鐵巴蘭中段 Boss 降臨！用元素連攜同油桶破佢鋼鐵護盾！', { refresh: true });
+    }
+  }
+
+  /**
+   * Stage 5 Final Boss reinforcement squad: 2 elite escorts summoned while Lava-Balon lives.
+   */
+  _spawnStage5Reinforcements() {
+    const wave = this.waveManager?.getCurrentWave?.() || 3;
+    const picks = ['brute', 'riot', 'exploder'];
+    for (let i = 0; i < 2; i++) {
+      const skin = picks[Math.floor(Math.random() * picks.length)];
+      const arch = applyZombieRoleToSpawn({
+        hp: skin === 'brute' ? 240 : 190,
+        speed: 40,
+        dps: 14,
+        gold: 30,
+        variant: skin === 'exploder' ? 'runner' : 'tank',
+        skin,
+      });
+      const y = takeEvenLaneY(this._laneCycle);
+      const mob = new Zombie(this, {
+        x: 0,
+        y,
+        hp: arch.hp,
+        speed: arch.speed,
+        dps: arch.dps,
+        wave,
+        variant: arch.variant,
+        skin,
+        gold: arch.gold,
+        roleSpec: arch.roleSpec,
+      });
+      mob.placeAt(zombieSpawnWorldX(mob.displayHalf) - i * layoutPx(36));
+      this.zombies.push(mob);
+    }
+  }
+
+  /**
+   * Special death effects for Splitter (`slime`), Tactical Exploder (`exploder`),
+   * and Treasure Clown (`clown`).
+   * @param {Zombie} zombie
+   * @param {{ kind?: string }} [_hit]
+   */
+  onZombieRoleDeath(zombie, _hit = {}) {
+    if (!zombie || this.ended) return;
+
+    // Perk: Hydro Blast (chain-pop) — 25% chance on any kill to blast nearby enemies
+    if (
+      _hit?.kind !== 'chain-pop' &&
+      (this.perkMods?.chainPopChance || 0) > 0 &&
+      Math.random() < this.perkMods.chainPopChance
+    ) {
+      const r = layoutPx(95);
+      if (this.add?.circle && this.tweens?.add) {
+        const popRing = this.add.circle(zombie.x, zombie.y - layoutPx(12), layoutPx(16), 0x4fc3f7, 0.35);
+        popRing.setStrokeStyle?.(2.5, 0x80deea, 0.9);
+        popRing.setDepth?.((zombie.body?.depth || 100) + 8);
+        this.tweens.add({
+          targets: popRing,
+          scale: r / layoutPx(16),
+          alpha: 0,
+          duration: 240,
+          onComplete: () => {
+            if (popRing.active) popRing.destroy();
+          },
+        });
+      }
+      for (const other of this.zombies || []) {
+        if (!other?.alive || other === zombie) continue;
+        if (Math.hypot(other.x - zombie.x, other.y - zombie.y) > r) continue;
+        other.applyKnockback?.(layoutPx(18));
+        const killed = other.takeDamage(18, { kind: 'chain-pop' });
+        showDamageText(this, other.x, (other.visualTop ?? other.y) - layoutPx(10), 18, '#80deea');
+        if (killed) this._roleKillGold += other.goldValue || 0;
+      }
+    }
+
+    // Battlefield Pickup drop chance on Elite / Clown kills (Phase 5)
+    const spec = zombie.roleSpec;
+    if (spec && (spec.role === 'heavy' || spec.role === 'treasure') && this.lootDrops?.spawnBattlePickup) {
+      if (spec.role === 'treasure' || Math.random() < 0.38) {
+        this.lootDrops.spawnBattlePickup(zombie.x, zombie.y);
+      }
+    }
+    if (!spec) return;
+
+    // 1. Slime splits into 2 fast slime-mini bodies
+    if (spec.role === 'splitter' && spec.splitSkinId && (spec.splitCount || 0) > 0) {
+      if (spec.splitCue) this.audio?.playEnemyCue?.(spec.id, spec.splitCue);
+      const count = spec.splitCount;
+      const yMin = grassYMin() + layoutPx(8);
+      const yMax = grassYMax() - layoutPx(8);
+      for (let i = 0; i < count; i++) {
+        const sign = i % 2 === 0 ? -1 : 1;
+        const childY = Math.min(yMax, Math.max(yMin, zombie.y + sign * layoutPx(14)));
+        const mini = new Zombie(this, {
+          x: zombie.x,
+          y: childY,
+          hp: Math.max(8, Math.round(zombie.maxHp * (spec.splitHpRatio || 0.34))),
+          speed: Math.max(24, Math.round(zombie.speed * (spec.splitSpeedMult || 1.38))),
+          dps: Math.max(1, Math.round(zombie.dps * (spec.splitDpsRatio || 0.55))),
+          wave: zombie.wave,
+          variant: 'runner',
+          skin: spec.splitSkinId,
+          gold: 5,
+        });
+        const maxHalt = this.barricade ? this.barricade.contactXAt(childY) - mini.displayHalf - layoutPx(8) : zombie.x;
+        const spawnX = Math.min(maxHalt, zombie.x + (i === 0 ? -layoutPx(10) : layoutPx(8)));
+        mini.placeAt(spawnX);
+        this.zombies.push(mini);
+      }
+    }
+
+    // 2. Exploder detonates! Mid-lane player kills blast nearby zombies like a red barrel!
+    if (spec.role === 'exploder' && spec.explodesOnDeath) {
+      if (spec.explodeCue) this.audio?.playEnemyCue?.('exploder', spec.explodeCue);
+      const radius = layoutPx(spec.blastRadiusFieldPx || 96);
+      if (this.add?.circle && this.tweens?.add) {
+        const ring = this.add.circle(zombie.x, zombie.y - layoutPx(12), radius * 0.25, 0xff7043, 0.42);
+        ring.setStrokeStyle(3, 0xffd54f, 0.95);
+        ring.setDepth((zombie.body?.depth || 100) + 8);
+        this.tweens.add({
+          targets: ring,
+          scale: 4,
+          alpha: 0,
+          duration: 340,
+          onComplete: () => {
+            if (ring.active) ring.destroy();
+          },
+        });
+      }
+      if (!zombie._wallSelfDestructed) {
+        const blastDmg = Math.max(
+          spec.mobBlastMinDmg || 38,
+          Math.round(zombie.maxHp * (spec.mobBlastHpRatio || 0.65))
+        );
+        const snapshot = this.zombies.slice();
+        for (const other of snapshot) {
+          if (!other || other === zombie || !other.alive || !other.body) continue;
+          const dist = Math.hypot(other.x - zombie.x, other.y - zombie.y);
+          if (dist > radius) continue;
+          const goldVal = other.goldValue || 0;
+          other.applyKnockback?.(layoutPx(18));
+          const killed = other.takeDamage(blastDmg, { kind: 'exploder-chain', hurtStrip: true });
+          showDamageText(this, other.x, other.visualTop, blastDmg, '#ff7043', other.id);
+          if (killed) {
+            this._roleKillGold = (this._roleKillGold || 0) + goldVal;
+          }
+        }
+      }
+    }
+
+    // 3. Treasure Clown bursts into collectible coins and gems!
+    if (spec.role === 'loot' && (spec.lootBurst || 0) > 0) {
+      if (spec.lootCue) this.audio?.playEnemyCue?.('clown', spec.lootCue);
+      this.lootDrops?.spawnClownBurst(zombie.x, zombie.y, spec.lootBurst);
+      this.unlockAchievement?.('clown-hunter');
+    }
+    if (zombie.skin?.id === 'steel-balam' || zombie.skin?.id === 'lava-balon') {
+      this.unlockAchievement?.('boss-slayer');
+    }
+  }
+
+  /**
+   * Unlock a permanent achievement once, award bonus gold, and show a celebratory top toast.
+   * @param {string} id
+   */
+  unlockAchievement(id) {
+    const def = achievementById(id);
+    if (!def) return false;
+    const save = this.registry?.get?.('saveManager');
+    const newly = save?.unlockAchievement?.(id);
+    if (!newly) return false;
+    this.gold += def.bonusGold || 0;
+    this.registry?.set?.('gold', this.gold);
+    this.audio?.playCoin?.();
+    if (this.add?.rectangle && this.add?.text && this.tweens?.add) {
+      const d = HUD_DEPTH + 95;
+      const cx = GAME_WIDTH / 2;
+      const hasAchUi = this.textures?.exists?.(PIXELLAB_KEYS.uiAchievements) && this.add.image;
+      const bg = hasAchUi
+        ? this.add
+            .image(cx, 66, PIXELLAB_KEYS.uiAchievements)
+            .setDisplaySize(440, 108)
+            .setScrollFactor(0)
+            .setDepth(d)
+        : this.add
+            .rectangle(cx, 54, 420, 42, 0x1a1208, 0.94)
+            .setStrokeStyle(2.5, 0xffd54f, 1)
+            .setScrollFactor(0)
+            .setDepth(d);
+      const txt = this.add.text(cx, hasAchUi ? 74 : 54, `🏆 成就解鎖：${def.icon} ${def.titleZh} (+${def.bonusGold}G)`, {
+        fontFamily: 'sans-serif',
+        fontSize: '15px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      }).setOrigin(0.5).setScrollFactor(0).setDepth(d + 1);
+      this.tweens.add({
+        targets: [bg, txt],
+        alpha: 0,
+        delay: 2400,
+        duration: 450,
+        onComplete: () => {
+          if (bg.active) bg.destroy();
+          if (txt.active) txt.destroy();
+        },
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Endless Survival mode loop: escalating zombies + alternating Boss every 55s.
+   * @param {number} deltaSec
+   */
+  _tickEndless(deltaSec) {
+    const dt = Math.max(0, Number(deltaSec) || 0);
+    this._endlessElapsed += dt;
+    if (this._endlessElapsed >= 60) this.unlockAchievement?.('endless-survivor');
+    const scale = 1 + this._endlessElapsed / 75;
+    const interval = Math.max(0.85, 2.3 - this._endlessElapsed * 0.012);
+    this._endlessSpawnAcc += dt;
+    if (this._endlessSpawnAcc >= interval) {
+      this._endlessSpawnAcc -= interval;
+      const pool = ['office-worker-v2', 'delivery', 's4-delivery', 'slime', 'sprinter', 'exploder', 'riot', 'trashcan', 'cyborg', 'brute'];
+      const skin = pool[Math.floor(Math.random() * pool.length)];
+      this._spawnZombie({
+        wave: Math.max(1, Math.floor(this._endlessElapsed / 30) + 1),
+        archetype: {
+          hp: Math.round(70 * scale),
+          speed: Math.min(54, Math.round(36 + this._endlessElapsed * 0.08)),
+          dps: Math.round(8 * scale),
+          gold: 16,
+          variant: skin === 'sprinter' ? 'runner' : 'walker',
+          skin,
+        },
+      });
+    }
+    // Endless Survival Weapon Airdrop: unlock a new support weapon every 25s so arsenal escalates!
+    if (this._endlessElapsed >= this._endlessNextAirdropSec) {
+      this._endlessNextAirdropSec += 25;
+      const unlockOrder = ['sling', 'bubble', 'frost', 'lightning', 'flame'];
+      const nextWeapon = unlockOrder.find((id) => !this.ownedWeapons.includes(id));
+      if (nextWeapon) {
+        this.ownedWeapons = [...this.ownedWeapons, nextWeapon];
+        this.registry?.set?.('ownedWeapons', this.ownedWeapons);
+        this.defenders?.weapons?.setOwnedWeapons?.(this.ownedWeapons);
+        if (this.defenders) {
+          this.defenders._dualLoadout = true;
+          this.defenders._subWeapons = this.ownedWeapons.filter((id) => id !== 'water');
+          this.defenders.selectSubWeapon?.(nextWeapon);
+        }
+        this.weaponHotbar?.setOwnedWeapons?.(this.ownedWeapons, nextWeapon);
+        this.audio?.playWeaponSwap?.();
+        const label = WEAPON_TRAITS[nextWeapon]?.label || nextWeapon.toUpperCase();
+        this._showBanner?.({
+          title: `AIRDROP: ${label.toUpperCase()}!`,
+          zh: `⚡ 空投增援：解鎖新副武【${label}】自動開火！`,
+          holdMs: 1600,
+        });
+      }
+    }
+    if (this._endlessElapsed >= this._endlessNextBgSec) {
+      this._endlessNextBgSec += 45;
+      this._endlessBgIndex = (this._endlessBgIndex || 0) + 1;
+      const swapped = drawPixellabSky(this, this._endlessBgIndex, this._pixellabSkyImg);
+      if (swapped?.img) {
+        this._pixellabSkyImg = swapped.img;
+        this._showBanner?.({ title: `新戰區：${swapped.titleZh}`, holdMs: 1400 });
+      }
+    }
+    if (this._endlessElapsed >= this._endlessNextBossSec) {
+      this._endlessNextBossSec += 55;
+      if (Math.floor(this._endlessNextBossSec / 55) % 2 === 0) {
+        this._spawnSteelBalamBoss();
+      } else {
+        const y = (grassYMin() + grassYMax()) / 2;
+        const arch = applyZombieRoleToSpawn({ hp: 2800, speed: 26, dps: 28, gold: 50, variant: 'tank', skin: 'lava-balon' });
+        const boss = new Zombie(this, { x: 0, y, hp: arch.hp, speed: arch.speed, dps: arch.dps, wave: 5, variant: 'tank', skin: 'lava-balon', gold: 50, roleSpec: arch.roleSpec });
+        boss.placeAt(zombieSpawnWorldX(boss.displayHalf));
+        this.zombies.push(boss);
+      }
+      this._showBanner({ title: 'ENDLESS BOSS INCOMING!', zh: '⚠ 無盡首領降臨！', hold: 1600, ribbon: true, accent: 0xff5252 });
+    }
   }
 
   /**
@@ -1615,31 +2376,66 @@ export default class StageScene extends Phaser.Scene {
     if (this.ended) return;
     this.ended = true;
     this.audio?.playVictory();
+    const wallRatio = this.barricade?.maxHp > 0 ? Math.max(0, this.barricade.hp / this.barricade.maxHp) : 1;
+    const maxCombo = this.comboHud?.maxCombo || 0;
+    const kills = this.comboHud?.totalKills || 0;
+    const rankInfo = computeStageRank({ wallRatio, maxCombo });
+    this.gold += rankInfo.bonusGold;
+    if (wallRatio >= 0.9) this.unlockAchievement?.('perfect-wall');
+    const save = this.registry.get('saveManager');
+    save?.recordArcadeStats?.({ maxCombo });
     this.registry.set('gold', this.gold);
+    save?.saveRunProgress?.({
+      stage: this.stage,
+      gold: this.gold,
+      ownedWeapons: this.ownedWeapons,
+      ownedPets: this.ownedPets,
+      upgrades: this.weaponUpgrades,
+      perks: this.perks,
+    });
     this._clearBanner();
 
     const d = HUD_DEPTH + 100;
     const cx = GAME_WIDTH / 2;
     const cy = GAME_HEIGHT / 2;
     const overlay = this._pinOverlay(
-      this.add.rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.55).setDepth(d)
+      this.add.rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.58).setDepth(d)
     );
     addKitImage(this, cx, cy, UI.dialog, { depth: d + 1 });
-    // PIXELLAB_HOOK: ui-dialog-confirm is cataloged. This card stays ui-dialog-panel.
-    // Navy header: outlined Latin. The ready icon is a dark glyph, so it
-    // sits on the parchment body beside the gold line.
-    addKitText(this, cx, cy - 72, 'STAGE CLEAR', {
+    if (this.textures?.exists?.(PIXELLAB_KEYS.uiStarsRating) && this.add?.image) {
+      this._pinOverlay(
+        this.add.image(cx, cy - 118, PIXELLAB_KEYS.uiStarsRating).setDisplaySize(290, 126).setDepth(d + 2)
+      );
+    }
+    addKitText(this, cx, cy - 84, `STAGE ${this.stage} CLEAR`, {
       font: FONT_HUD,
-      size: 32,
+      size: 28,
       depth: d + 3,
     });
-    addKitText(this, cx, cy - 36, '關卡通過', {
-      system: true,
-      size: 18,
-      color: '#f6e7c2',
-      depth: d + 3,
-    });
-    this._pairIconText(cx, cy + 36, UI.ready, `GOLD ${this.gold}`, {
+    this._pinOverlay(
+      this.add.text(cx, cy - 38, `RANK ${rankInfo.rank}  •  ${rankInfo.titleZh}`, {
+        fontFamily: 'sans-serif',
+        fontSize: '20px',
+        color: rankInfo.color,
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 4,
+      }).setOrigin(0.5).setDepth(d + 3)
+    );
+    this._pinOverlay(
+      this.add.text(
+        cx,
+        cy + 4,
+        `擊殺 ${kills}   |   最高連殺 ${maxCombo}   |   城牆 ${Math.round(wallRatio * 100)}%`,
+        {
+          fontFamily: 'sans-serif',
+          fontSize: '14px',
+          color: '#2a2118',
+          fontStyle: 'bold',
+        }
+      ).setOrigin(0.5).setDepth(d + 3)
+    );
+    this._pairIconText(cx, cy + 44, UI.ready, `GOLD ${this.gold} (+${rankInfo.bonusGold}G)`, {
       font: FONT_INK,
       size: 16,
       tint: INK_TINT,
@@ -1653,7 +2449,7 @@ export default class StageScene extends Phaser.Scene {
     if (this._narration) {
       const lines = [NARRATION.tide];
       if (this.stage === 3) lines.push(NARRATION.rumble);
-      this._narration.say('clear', lines, { style: 'banner', y: 118, depth: d + 30 });
+      this._narration.say('clear', lines, { style: 'slim', y: 92, depth: d + 30 });
       hold = Math.max(hold, this._narration.msUntilIdle());
     }
 
@@ -1664,9 +2460,11 @@ export default class StageScene extends Phaser.Scene {
         stage: this.stage,
         gold: this.gold,
         characterId: this.characterId,
-        selectedPetId: this.selectedPetId,
+        selectedPetId: this.ownedPets[0] || this.selectedPetId,
         ownedWeapons: this.ownedWeapons,
+        ownedPets: this.ownedPets,
         upgrades: this.weaponUpgrades,
+        perks: this.perks,
       });
     });
   }
@@ -1685,7 +2483,13 @@ export default class StageScene extends Phaser.Scene {
     const d = HUD_DEPTH + 100;
     const cx = GAME_WIDTH / 2;
     const cy = GAME_HEIGHT / 2;
-    const survived = Math.floor(this.waveManager.getElapsed());
+    const survived = this.endless
+      ? Math.floor(this._endlessElapsed || 0)
+      : Math.floor(this.waveManager.getElapsed());
+    this.registry.get('saveManager')?.recordArcadeStats?.({
+      endlessSec: this.endless ? survived : 0,
+      maxCombo: this.comboHud?.maxCombo || 0,
+    });
 
     this._pinOverlay(
       this.add.rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x1a0000, 0.7).setDepth(d)

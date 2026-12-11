@@ -1,7 +1,9 @@
 import { GAME_CONFIG, petSurroundHitScale } from '../data/GameConfig.js';
 import { DAMAGE_COLORS, showCritText, showDamageText } from '../ui/damageText.js';
+import { spawnHealCrossFx } from '../assets/pixellabImported.js';
 import { beginHitstop } from './combatJuice.js';
 import { pickPetCombatTarget } from './petTarget.js';
+import { PET_ACTIVE_SKILL_SPECS, spawnWaterPetReactionFx, tickPetActiveSkill } from './PetActiveSkills.js';
 import { UltCutscene } from './UltCutscene.js';
 import { PET_ELEMENT_TINT, PET_LINEUP, petLineupSlots, petSleepDepth } from '../assets/petLineup.js';
 import { petSkillKey, petSkillSpec } from '../assets/petSkills.js';
@@ -18,6 +20,7 @@ import {
   scaleFromY,
   spawnWorldX,
   WORLD_HEIGHT,
+  WORLD_SHIFT_X,
   WORLD_WIDTH,
 } from './DepthView.js';
 
@@ -73,6 +76,7 @@ export class PetCombat {
   constructor(scene, opts = {}) {
     this.scene = scene;
     this._skillsEnabled = opts.skillsEnabled !== false;
+    this._petHpBonus = Math.max(0, Number(opts.petHpBonus) || 0);
     /** @type {PetActor[]} */
     this._actors = PET_LINEUP.map((role) => this._makeActor(role));
     /** @type {PhoenixBolt[]} */
@@ -157,6 +161,33 @@ export class PetCombat {
    * @param {PetActor} actor
    * @param {import('../entities/Zombie.js').Zombie[]} [zombies]
    */
+  /**
+   * True for backline artillery pets (Phoenix) that fire ranged basics instead
+   * of diving face-first into melee brawls.
+   * @param {PetActor} actor
+   */
+  _isRangedPet(actor) {
+    return actor?.role?.id === 'phoenix';
+  }
+
+  /**
+   * Effective forward attack reach for this pet's basic attack.
+   * @param {PetActor} actor
+   */
+  _basicReach(actor) {
+    const pets = GAME_CONFIG.PETS.MELEE;
+    if (this._isRangedPet(actor) && Number.isFinite(this.scene?.cameras?.main?.scrollX)) {
+      return {
+        range: layoutPx(235),
+        yHalf: layoutPx(Math.max(pets.Y_HALF, 46)),
+      };
+    }
+    return {
+      range: layoutPx(pets.RANGE),
+      yHalf: layoutPx(pets.Y_HALF),
+    };
+  }
+
   tryBasic(actor, zombies) {
     if (this._attacksPaused()) return false;
     // A bite is applied before this tick and sets hurtLeft for the whole
@@ -168,13 +199,14 @@ export class PetCombat {
     const sprite = actor.sprite;
     if (!sprite?.active) return false;
     const pets = GAME_CONFIG.PETS.MELEE;
-    const range = layoutPx(pets.RANGE);
-    const yHalf = layoutPx(pets.Y_HALF);
+    const { range, yHalf } = this._basicReach(actor);
     const list = Array.isArray(zombies) ? zombies : this._liveZombies;
     const hit = list.some((z) => z?.alive && z.body && inForwardBox(sprite.x, sprite.y, z.x, z.y, range, yHalf));
     if (!hit) return false;
     actor.meleePhase = 'windup';
     actor.meleeLeft = pets.WINDUP_MS;
+    actor.meleeOffsetX = 0;
+    actor.meleeSquash = 0;
     actor.state = 'melee';
     this._playBasicStrip(actor);
     if (actor.role?.id === 'dragon') this.scene?.audio?.playDragonAttack?.();
@@ -188,6 +220,8 @@ export class PetCombat {
    * @returns {boolean}
    */
   _playBasicStrip(actor) {
+    // Once evolved to Tier 2 (★★) or Tier 3 (★★★), NEVER revert to baby eggshell attack strip!
+    if (this._tierOf(actor) >= 2) return false;
     const key = actor?.role?.attack;
     if (!key) return false;
     return playOnce(actor.sprite, key);
@@ -370,6 +404,7 @@ export class PetCombat {
       heroY: Number.isFinite(player?.y) ? player.y : null,
       tier: this._tierOf(actor),
       slot: Math.max(0, this._actors.indexOf(actor)),
+      roleId: actor?.role?.id || null,
       claimed,
     });
   }
@@ -386,6 +421,8 @@ export class PetCombat {
       knockback: extra.knockback,
       critChance: extra.critChance,
       hitstop: extra.hitstop,
+      melee: !!extra.melee,
+      tint: extra.tint ?? PET_ELEMENT_TINT[actor?.role?.element] ?? 0xfff4c8,
       scale: packed >= pets.SURROUND_COUNT ? petSurroundHitScale() : 1,
       finisher: tier === 2,
       ult: !!((extra.ult || this._ultSwing) && tier >= 3),
@@ -480,7 +517,8 @@ export class PetCombat {
   }
 
   /**
-   * Standing strip. The saved baby idle wins when that texture is loaded.
+   * Standing strip. Keeps the consistent baby sprite so idle ↔ melee attack
+   * never pops between mismatched evolution sheets.
    * @param {PetActor} actor
    */
   _babyIdleKey(actor) {
@@ -491,6 +529,206 @@ export class PetCombat {
       if (loaded) return override;
     }
     return actor?.role?.key;
+  }
+
+  /**
+   * Live evolved idle strip: Baby (T1) -> Young (T2) -> Ancient (T3).
+   * Keeps `_babyIdleKey` untouched for legacy test invariants while letting pets
+   * visibly break out of eggshells and transform into full Ancient forms in-game!
+   * @param {PetActor} actor
+   */
+  _evolvedIdleKey(actor) {
+    const scene = this.scene;
+    const isLoaded = (k) =>
+      typeof k === 'string' && !!k && (!scene?.textures || scene.textures.exists(k) || scene.anims?.exists?.(k));
+    const tier = this._tierOf(actor);
+    if (tier >= 3 && isLoaded(actor?.role?.ancientIdle)) return actor.role.ancientIdle;
+    if (tier === 2 && isLoaded(actor?.role?.youngIdle)) return actor.role.youngIdle;
+    return this._babyIdleKey(actor);
+  }
+
+  /**
+   * Detect evolution tier ups (1 -> 2 -> 3) live, upgrade pet stats/maxHp/full heal,
+   * swap to evolved sprite form, attach pulsing elemental ground aura, fire a dramatic
+   * light-pillar + shockwave spectacle, and instantly refresh active skill cooldown!
+   * @param {PetActor} actor
+   */
+  _syncEvolutionStage(actor) {
+    if (!actor || actor.retreatHeal) return;
+    const tier = this._tierOf(actor);
+    const prev = actor.evolvedTier || 1;
+    if (tier <= prev) return;
+    actor.evolvedTier = tier;
+
+    // Stat & Max HP surge + instant full heal on evolution!
+    if (!Number.isFinite(actor.baseMaxHp)) actor.baseMaxHp = actor.maxHp || 100;
+    const hpMul = tier >= 3 ? 1.75 : 1.35;
+    actor.maxHp = Math.round(actor.baseMaxHp * hpMul);
+    actor.hp = actor.maxHp;
+    actor.activeSkillCdMs = 0; // Immediately flex upgraded Tier 2 / Tier 3 Mega Skill!
+
+    const sprite = actor.sprite;
+    const scene = this.scene;
+    if (!sprite || !scene) return;
+
+    // Swap sprite immediately to Young (T2) or Ancient (T3) evolved form!
+    const evoKey = this._evolvedIdleKey(actor);
+    if (evoKey) playLoop(sprite, evoKey);
+
+    // Attach / upgrade pulsing elemental evolution aura beneath feet
+    const color = PET_ELEMENT_TINT[actor.role?.element] ?? 0xffd54f;
+    if (actor.evoAura) {
+      scene.tweens?.killTweensOf?.(actor.evoAura);
+      actor.evoAura.destroy?.();
+      actor.evoAura = null;
+    }
+    if (scene.add?.ellipse) {
+      const rx = layoutPx(tier >= 3 ? 44 : 32);
+      const ry = layoutPx(tier >= 3 ? 16 : 12);
+      const aura = scene.add.ellipse(sprite.x, sprite.y - layoutPx(2), rx * 2, ry * 2, color, tier >= 3 ? 0.34 : 0.22);
+      aura.setStrokeStyle?.(tier >= 3 ? 3 : 2, tier >= 3 ? 0xffe082 : color, 0.92);
+      aura.setDepth?.(depthFromY(sprite.y, -3));
+      actor.evoAura = aura;
+      scene.tweens?.add?.({
+        targets: aura,
+        scaleX: { from: 0.92, to: 1.12 },
+        scaleY: { from: 0.92, to: 1.12 },
+        alpha: { from: 0.22, to: 0.55 },
+        duration: 620,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    }
+
+    // Unforgettable Evolution Radiant Beam + Twin Shockwaves + Golden Starburst!
+    const px = sprite.x;
+    const py = sprite.y;
+    const addBlend = globalThis.Phaser?.BlendModes?.ADD ?? 1;
+    if (scene.add?.rectangle && scene.tweens?.add) {
+      const beam = scene.add.rectangle(px, py - layoutPx(56), layoutPx(tier >= 3 ? 22 : 16), layoutPx(170), tier >= 3 ? 0xfff59d : color, 0.56);
+      beam.setDepth?.(depthFromY(py, 18));
+      beam.setBlendMode?.(addBlend);
+      scene.tweens.add({
+        targets: beam,
+        scaleX: 2.6,
+        alpha: 0,
+        duration: 460,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (beam.active) beam.destroy();
+        },
+      });
+      // Radial golden starburst sparks bursting out of the evolved pet!
+      const sparkCount = tier >= 3 ? 14 : 9;
+      const sparkPalette = [0xffeb3b, 0xffffff, color];
+      for (let i = 0; i < sparkCount; i++) {
+        const ang = (Math.PI * 2 * i) / sparkCount;
+        const dist = layoutPx(tier >= 3 ? 82 : 58) * (0.7 + Math.random() * 0.45);
+        const sz = layoutPx(tier >= 3 ? 6 : 4.5);
+        const st = scene.add.rectangle(px, py - layoutPx(20), sz, sz, sparkPalette[i % sparkPalette.length], 0.98);
+        st.setDepth?.(depthFromY(py, 20));
+        st.setBlendMode?.(addBlend);
+        st.setAngle?.(45);
+        scene.tweens.add({
+          targets: st,
+          x: px + Math.cos(ang) * dist,
+          y: py - layoutPx(20) + Math.sin(ang) * dist,
+          scale: 0.15,
+          alpha: 0,
+          angle: '+=180',
+          duration: 420 + Math.round(Math.random() * 140),
+          ease: 'Cubic.easeOut',
+          onComplete: () => {
+            if (st.active) st.destroy();
+          },
+        });
+      }
+    }
+    if (scene.add?.circle && scene.tweens?.add) {
+      const ring = scene.add.circle(px, py - layoutPx(12), layoutPx(18), color, 0.32);
+      ring.setStrokeStyle?.(4, tier >= 3 ? 0xffeb3b : color, 1);
+      ring.setDepth?.(depthFromY(py, 19));
+      ring.setBlendMode?.(addBlend);
+      scene.tweens.add({
+        targets: ring,
+        scale: tier >= 3 ? 5.2 : 3.8,
+        alpha: 0,
+        duration: 480,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (ring.active) ring.destroy();
+        },
+      });
+      const innerRing = scene.add.circle(px, py - layoutPx(12), layoutPx(12), 0xffffff, 0.45);
+      innerRing.setStrokeStyle?.(3, 0xffffff, 1);
+      innerRing.setDepth?.(depthFromY(py, 20));
+      innerRing.setBlendMode?.(addBlend);
+      scene.tweens.add({
+        targets: innerRing,
+        scale: tier >= 3 ? 3.4 : 2.5,
+        alpha: 0,
+        duration: 320,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (innerRing.active) innerRing.destroy();
+        },
+      });
+    }
+    const petNamesZh = { phoenix: '火鳳凰', panda: '冰熊貓', lion: '雷獅子', dragon: '青龍' };
+    const nameZh = petNamesZh[actor.role?.id] || actor.role?.id || '戰寵';
+    const callout = tier >= 3 ? `★★★ ${nameZh} 古神獸完全體!!` : `★★ ${nameZh} 覺醒進化!!`;
+    showDamageText(scene, px, py - layoutPx(64), callout, tier >= 3 ? '#ffeb3b' : '#80deea');
+    scene.cameras?.main?.shake?.(tier >= 3 ? 190 : 120, tier >= 3 ? 0.01 : 0.006);
+    // Crisp non-blocking top evolution banner positioned cleanly below Boss bar / HUD!
+    if (scene.add?.text && scene.tweens?.add) {
+      const bossUp = !!scene.comboHud?.bossVisible;
+      const busyTop = !!(scene.comboHud?._feverToastActive || (scene._banner && !scene._banner.dead));
+      const evoBannerY = (bossUp ? 196 : 148) + (busyTop ? 44 : 0);
+      const topTxt = scene.add
+        .text(640, evoBannerY, `✨ ${callout} 全屬性大幅飆升！`, {
+          fontFamily: 'sans-serif',
+          fontSize: '20px',
+          color: tier >= 3 ? '#ffeb3b' : '#80deea',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 5,
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(20050);
+      scene.tweens.add({
+        targets: topTxt,
+        y: topTxt.y - 16,
+        alpha: 0,
+        delay: 1400,
+        duration: 400,
+        onComplete: () => {
+          if (topTxt.active) topTxt.destroy();
+        },
+      });
+    }
+  }
+
+  /**
+   * Movement strip matching the pet's current evolution tier.
+   * @param {PetActor} actor
+   */
+  _moveKey(actor) {
+    const scene = this.scene;
+    const isLoaded = (k) =>
+      typeof k === 'string' && !!k && (!scene?.textures || scene.textures.exists(k) || scene.anims?.exists?.(k));
+    const tier = this._tierOf(actor);
+    // At Tier 2 / Tier 3, NEVER fall back to baby eggshell walk strip — use evolved young/ancient sprite!
+    if (tier >= 3) {
+      if (isLoaded(actor?.role?.ancientMove)) return actor.role.ancientMove;
+      if (isLoaded(actor?.role?.ancientIdle)) return actor.role.ancientIdle;
+    }
+    if (tier >= 2) {
+      if (isLoaded(actor?.role?.youngMove)) return actor.role.youngMove;
+      if (isLoaded(actor?.role?.youngIdle)) return actor.role.youngIdle;
+    }
+    return actor?.role?.move || actor?.role?.key;
   }
 
   /**
@@ -515,7 +753,7 @@ export class PetCombat {
     /** @type {FieldPet[]} */
     const out = [];
     for (const actor of this._actors) {
-      if (actor.phase !== 'field' || !(actor.hp > 0) || !actor.sprite?.active) continue;
+      if (actor.phase !== 'field' || actor.retreatHeal || !(actor.hp > 0) || !actor.sprite?.active) continue;
       out.push({
         id: actor.role.id,
         radius,
@@ -590,10 +828,26 @@ export class PetCombat {
         tappable: actor.phase !== 'revive',
         grey: actor.phase === 'revive',
         hp: actor.maxHp > 0 ? clamp01(actor.hp / actor.maxHp) : 0,
+        hpCurrent: Math.max(0, Math.ceil(actor.hp || 0)),
+        hpMax: Math.max(1, Math.ceil(actor.maxHp || GAME_CONFIG.PETS.HP)),
+        reviveSec: actor.phase === 'revive' ? Math.max(0, Math.ceil((actor.reviveLeft || 0) / 1000)) : 0,
+        retreating: !!actor.retreatHeal,
+        healSec: actor.retreatHeal && actor.maxHp > 0
+          ? Math.max(0, Math.ceil(((actor.maxHp - actor.hp) / actor.maxHp) * 30))
+          : 0,
         lowHp: actor.phase !== 'revive' && actor.hp > 0 && actor.maxHp > 0 && actor.hp / actor.maxHp < GAME_CONFIG.PETS.LOW_HP_RATIO,
         hitSeq: actor.hitSeq || 0,
         tier: this._tierOf(actor),
         expRatio: this.evolve?.expRatio?.(actor.role.id) ?? 0,
+        skillRatio: (() => {
+          const cd = PET_ACTIVE_SKILL_SPECS[actor.role.id]?.cdMs || 5000;
+          const rem = Number.isFinite(actor.activeSkillCdMs) ? actor.activeSkillCdMs : cd;
+          return clamp01(1 - rem / cd);
+        })(),
+        overdriveLv: actor.overdriveLv || 0,
+        skillSeq: actor.skillSeq || 0,
+        hype: (actor.hypeMs || 0) > 0,
+        hypeSeq: actor.hypeSeq || 0,
         barKey: actor.role.hudBar,
         headKey: actor.role.hudHead,
         orbs: actor.orbs.map((orb) => this._orbView(orb, unlockedCount)),
@@ -741,11 +995,13 @@ export class PetCombat {
   /** @param {import('../assets/petLineup.js').PET_LINEUP[number]} role */
   _makeActor(role) {
     const cds = GAME_CONFIG.PETS.ORB_CD_MS[role.id] || [8000, 16000, 24000];
+    const baseHp = Number(role?.maxHp) > 0 ? role.maxHp : GAME_CONFIG.PETS.HP;
+    const maxHp = baseHp + (this._petHpBonus || 0);
     return {
       role,
       phase: 'ready',
-      hp: GAME_CONFIG.PETS.HP,
-      maxHp: GAME_CONFIG.PETS.HP,
+      hp: maxHp,
+      maxHp,
       reviveLeft: 0,
       sprite: null,
       hpBg: null,
@@ -886,7 +1142,7 @@ export class PetCombat {
     actor.popLeft = 0;
     if (actor.sprite && typeof actor.sprite.setAlpha === 'function') actor.sprite.setAlpha(1);
     faceLeft(actor.sprite);
-    playLoop(actor.sprite, this._babyIdleKey(actor));
+    playLoop(actor.sprite, this._evolvedIdleKey(actor));
     this._destroyBars(actor);
     this._attachBars(actor);
     this._place(actor);
@@ -998,16 +1254,17 @@ export class PetCombat {
       this._beginSettle(actor);
       return;
     }
-    const step = GAME_CONFIG.PETS.MOVE_SPEED * LAYOUT_SCALE * (dt / 1000);
+    const speedMul = (actor.role?.speedMult || 1) * (actor.retreatHeal ? 1.35 : 1);
+    const step = GAME_CONFIG.PETS.MOVE_SPEED * speedMul * LAYOUT_SCALE * (dt / 1000);
     const span = Math.max(dist, 0.001);
     sprite.x += dx * Math.min(1, step / span);
     sprite.y += dy * Math.min(1, step / span);
     actor.x = sprite.x;
     actor.y = sprite.y;
     actor.state = 'move';
-    const moveKey = actor.role.move;
+    const moveKey = this._moveKey(actor);
     if (moveKey && sprite.scene?.anims?.exists?.(moveKey)) playLoop(sprite, moveKey);
-    else playLoop(sprite, this._babyIdleKey(actor));
+    else playLoop(sprite, this._evolvedIdleKey(actor));
     if (typeof sprite.setFlipX === 'function') sprite.setFlipX(dx > layoutPx(2));
     this._placeRest(actor);
   }
@@ -1234,30 +1491,51 @@ export class PetCombat {
   _damage(actor, amount) {
     if (actor.phase !== 'field' || !(actor.hp > 0)) return false;
     if (actor.invulnLeft > 0) return false;
-    const dmg = Number(amount);
-    if (!(dmg > 0) || !Number.isFinite(dmg)) return false;
+    const raw = Number(amount);
+    if (!(raw > 0) || !Number.isFinite(raw)) return false;
+    // Tank role (Panda) mitigates 20% incoming damage; cap any single hit to 35% maxHp
+    // so pets never suffer unfair 1-shot deletes while still feeling real pressure.
+    const armorMul = actor.role?.id === 'panda' ? 0.8 : 1;
+    const maxSingleHit = Math.max(12, Math.round((actor.maxHp || 100) * 0.35));
+    const dmg = Math.max(1, Math.min(maxSingleHit, Math.round(raw * armorMul)));
     actor.hp -= dmg;
-    actor.invulnLeft = GAME_CONFIG.PETS.HURT_INVULN_MS;
+    actor.invulnLeft = Math.min(280, GAME_CONFIG.PETS.HURT_INVULN_MS || 280);
     this.scene?.events?.emit?.('pet:hit', { petId: actor.role.id, amount: dmg });
     const sprite = actor.sprite;
     if (sprite) {
       const hy = sprite.y - layoutPx(28);
-      // Bite DPS is a fraction per frame. Math.round drops those, so the
-      // pet never printed a −N while a zombie shot still showed −30.
-      actor.biteReadout = (actor.biteReadout || 0) + dmg;
-      const whole = Math.floor(actor.biteReadout);
-      if (whole >= 1) {
-        actor.biteReadout -= whole;
-        showDamageText(this.scene, sprite.x, hy, whole, '#ff4040', `pet-${actor.role.id}`);
-      }
+      showDamageText(this.scene, sprite.x, hy, dmg, '#ff4040', `pet-${actor.role.id}`);
+    }
+    // Subtle hit-recoil tilt when damaged so hits feel snappy without opaque red blobs
+    if (sprite && typeof sprite.setAngle === 'function' && this.scene?.tweens?.add) {
+      sprite.setAngle(8);
+      this.scene.tweens.add({
+        targets: sprite,
+        angle: 0,
+        duration: 110,
+        ease: 'Quad.easeOut',
+      });
     }
     // Debug force-casts hold the fill off so the strip stays readable.
     // HP and the invuln window still apply. A normal bite is unchanged.
     if (!(actor.debugSkillGuard > 0) && !actor.hitPhase) this._beginHitReact(actor);
     if (actor.hp <= 0) {
-      actor.hp = 0;
-      this._dismiss(actor);
-      return true;
+      // Instead of disappearing into a KO timer, retreat behind the fence to rest & heal!
+      actor.hp = 1;
+      actor.retreatHeal = true;
+      actor.hitPhase = '';
+      actor.hurtLeft = 0;
+      actor.hurtStrip = false;
+      actor.meleePhase = null;
+      this._resetMeleePose(actor);
+      this._clearLowHint(actor);
+      this._paintHit(actor, 'clear');
+      if (sprite) {
+        showDamageText(this.scene, sprite.x, sprite.y - layoutPx(46), 'RETREAT!', '#80deea');
+      }
+      this._tickCombatNap(actor, 0);
+      this._syncBars(actor);
+      return false;
     }
     this._syncLowHp(actor);
     this._syncBars(actor);
@@ -1391,15 +1669,15 @@ export class PetCombat {
     const sprite = actor.sprite;
     if (!sprite?.active) return;
     const element = PET_ELEMENT_TINT[actor.role.element] ?? 0xffffff;
-    const pets = GAME_CONFIG.PETS;
     if (mode === 'flash') {
-      paintSolid(sprite, GAME_CONFIG.JUICE.HIT_FLASH_COLOR);
+      if (typeof sprite.setTint === 'function') sprite.setTint(0xfff59d);
+      else if (typeof sprite.setFillStyle === 'function') sprite.setFillStyle(0xfff59d);
       return;
     }
     if (mode === 'hurt') {
-      // Fill, not multiply. 0xff5252 left a blue phoenix almost black.
-      const red = pets.HURT_TINT_COLOR;
-      paintSolid(sprite, red);
+      // Preserve crisp 3-star pixel art details with warm crimson tint + subtle hit recoil!
+      if (typeof sprite.setTint === 'function') sprite.setTint(0xff8a80);
+      else if (typeof sprite.setFillStyle === 'function') sprite.setFillStyle(0xff8a80);
       return;
     }
     if (typeof sprite.clearTint === 'function') sprite.clearTint();
@@ -1526,6 +1804,11 @@ export class PetCombat {
     // The hurt strip was replacing the slam a few frames after it started.
     if (actor.meleePhase || this._basicStripLive(actor)) return;
     if (actor.hitPhase === 'strip' && !actor.hurtStrip) {
+      // Keep Tier 2 / Tier 3 evolved sprites locked (never revert to baby hurt eggshell!)
+      if (this._tierOf(actor) >= 2) {
+        this._finishHit(actor);
+        return;
+      }
       actor.hurtStrip = playOnce(sprite, actor.role.hurt, { restart: false });
       if (!actor.hurtStrip) this._finishHit(actor);
     }
@@ -1714,6 +1997,7 @@ export class PetCombat {
     if (!sprite?.active) return EMPTY;
     let dt = Number.isFinite(deltaMs) ? deltaMs : 0;
     if (actor.invulnLeft > 0) actor.invulnLeft = Math.max(0, actor.invulnLeft - dt);
+    if (actor.hypeMs > 0) actor.hypeMs = Math.max(0, actor.hypeMs - dt);
     if (actor.debugSkillGuard > 0) actor.debugSkillGuard = Math.max(0, actor.debugSkillGuard - dt);
     actor.lowPulse = (actor.lowPulse || 0) + dt;
     this._tickHitLook(actor, dt);
@@ -1752,7 +2036,7 @@ export class PetCombat {
         const use = Math.min(actor.wakeLeft, dt);
         actor.wakeLeft -= use;
         dt -= use;
-        playLoop(sprite, this._babyIdleKey(actor));
+        playLoop(sprite, this._evolvedIdleKey(actor));
         faceLeft(sprite);
         this._place(actor);
         if (actor.wakeLeft > 0 || dt <= 0) return gain;
@@ -1762,20 +2046,73 @@ export class PetCombat {
 
       if (this._attacksPaused()) return gain;
 
-      if (actor.meleeGap > 0) actor.meleeGap = Math.max(0, actor.meleeGap - dt);
+      const hypeMul = (actor.hypeMs || 0) > 0 ? 1.35 : 1;
+      this._syncEvolutionStage(actor);
+      if (actor.meleeGap > 0) actor.meleeGap = Math.max(0, actor.meleeGap - dt * hypeMul);
       if (actor.meleePhase) {
-        gain = this._advanceMelee(actor, dt, zombies);
+        gain = this._advanceMelee(actor, dt * hypeMul, zombies);
         return gain;
       }
 
-      if (!threat && !actor.leaving) {
+      // Autonomous retreat-and-heal behind the barricade fence (ONLY when HP hits 0):
+      // Full heal takes 30s behind the fence (2x faster when hero stands beside pet!).
+      if (actor.retreatHeal) {
         this._tickCombatNap(actor, dt);
+        if (actor.rest === 'settle' || actor.rest === 'sleep') {
+          const companionNear =
+            player && Number.isFinite(player.y) && Math.abs(player.y - (sprite?.y ?? actor.y)) <= layoutPx(44);
+          const healRate = companionNear ? (2 / 30) : (1 / 30); // 30s base, 15s when accompanied
+          actor.hp = Math.min(actor.maxHp, actor.hp + actor.maxHp * healRate * (dt / 1000));
+          this._syncBars(actor);
+          if (companionNear) {
+            actor._heartAcc = (actor._heartAcc || 0) + dt;
+            if (actor._heartAcc >= 900 && sprite) {
+              actor._heartAcc = 0;
+              showDamageText(this.scene, sprite.x, sprite.y - layoutPx(46), '♥ x2', '#ff80ab');
+            }
+          }
+          if (actor.hp >= actor.maxHp) {
+            actor.hp = actor.maxHp;
+            actor.retreatHeal = false;
+            actor._heartAcc = 0;
+            this._combatWake(actor);
+            this.scene?.audio?.playPetReviveReady?.();
+            if (sprite) {
+              spawnHealCrossFx(this.scene, sprite.x, sprite.y - layoutPx(28), depthFromY(sprite.y, 12));
+              showDamageText(this.scene, sprite.x, sprite.y - layoutPx(46), '我返嚟啦! FULL HP!', '#69f0ae');
+            }
+          }
+        }
+        return EMPTY;
+      }
+
+      // Pet holds a crisp staggered 4-lane guard formation when no threats are on screen!
+      if (!threat && !actor.leaving) {
+        this._stepGuardFormation(actor, dt);
         return EMPTY;
       }
       if (threat && actor.rest) this._combatWake(actor);
 
       this._stepMove(actor, threat, player, dt);
       if (actor.meleePhase) gain = this._advanceMelee(actor, dt, zombies);
+      // Autonomous signature active skill (non-blocking, scales across Evolution Tiers 1-3!)
+      const skillGain = tickPetActiveSkill(
+        this.scene,
+        actor,
+        dt,
+        zombies,
+        this._tierOf(actor),
+        hypeMul
+      );
+      if (skillGain.fired) {
+        gain = {
+          gold: (gain.gold || 0) + skillGain.gold,
+          kills: (gain.kills || 0) + skillGain.kills,
+        };
+        if (this.evolve?.addExp) {
+          this.evolve.addExp(actor.role.id, 4 + skillGain.kills * 6);
+        }
+      }
       return gain;
     } finally {
       this._applyHitLook(actor);
@@ -1797,7 +2134,7 @@ export class PetCombat {
         return;
       }
       actor.state = 'idle';
-      playLoop(sprite, this._babyIdleKey(actor));
+      playLoop(sprite, this._evolvedIdleKey(actor));
       faceLeft(sprite);
       return;
     }
@@ -1827,7 +2164,7 @@ export class PetCombat {
         sprite.y = actor.destY;
       }
       actor.state = 'idle';
-      if (!this._basicStripLive(actor)) playLoop(sprite, this._babyIdleKey(actor));
+      if (!this._basicStripLive(actor)) playLoop(sprite, this._evolvedIdleKey(actor));
       faceLeft(sprite);
       this._place(actor);
       this.tryBasic(actor, this._liveZombies);
@@ -1838,9 +2175,9 @@ export class PetCombat {
     sprite.x += dx * Math.min(1, step / span);
     sprite.y += dy * Math.min(1, step / span);
     actor.state = 'move';
-    const moveKey = actor.role.move;
+    const moveKey = this._moveKey(actor);
     if (moveKey && sprite.scene?.anims?.exists?.(moveKey)) playLoop(sprite, moveKey);
-    else playLoop(sprite, this._babyIdleKey(actor));
+    else playLoop(sprite, this._evolvedIdleKey(actor));
     faceLeft(sprite);
     this._place(actor);
   }
@@ -1852,9 +2189,7 @@ export class PetCombat {
   _inMeleeReach(actor) {
     const sprite = actor?.sprite;
     if (!sprite) return false;
-    const pets = GAME_CONFIG.PETS.MELEE;
-    const range = layoutPx(pets.RANGE);
-    const yHalf = layoutPx(pets.Y_HALF);
+    const { range, yHalf } = this._basicReach(actor);
     return this._liveZombies.some(
       (z) => z?.alive && z.body && inForwardBox(sprite.x, sprite.y, z.x, z.y, range, yHalf)
     );
@@ -1862,6 +2197,8 @@ export class PetCombat {
 
   /**
    * Hold on the threat's road lane, in front of it, inside MELEE.RANGE.
+   * Frontline melee pets hold mid-field (around explosive barrels & props)
+   * while ranged Phoenix perches safely behind the frontline firing bolts.
    * Recomputed every frame.
    * @param {PetActor} actor
    * @param {import('../entities/Zombie.js').Zombie} threat
@@ -1871,16 +2208,124 @@ export class PetCombat {
     const sprite = actor.sprite;
     const px = sprite?.x ?? actor.x;
     const py = sprite?.y ?? actor.y;
-    const stand = meleeStandPoint(px, py, threat.x, threat.y);
-    // Already inside MELEE.RANGE: stay on this X. Do not walk into the pack.
-    if (stand.hold) return { x: px, y: clampGrass(py) };
+    const tier = this._tierOf(actor);
+    const camLeft = this.scene?.cameras?.main?.scrollX;
+    const hasCam = Number.isFinite(camLeft);
+    const bossUp = !!this.scene?.comboHud?.bossVisible;
+    const phoenixExtraY = this._isRangedPet(actor) && tier >= 3 ? (bossUp ? 64 : 44) : 0;
+    const safeMinY = grassYMin() + layoutPx((tier >= 3 ? 28 : tier === 2 ? 18 : 10) + phoenixExtraY);
+    const clampSafeY = (val) => Math.max(safeMinY, clampGrass(val));
+    const y = clampSafeY(threat.y);
+    const fenceCap = barricadeXAtY(y) - layoutPx(20);
+    const playerCap = player && Number.isFinite(player.x) ? player.x - layoutPx(8) : fenceCap;
+
+    // Backline artillery positioning for Phoenix: hover safely behind melee tanks!
+    if (this._isRangedPet(actor) && hasCam) {
+      const minBacklineX = camLeft + layoutPx(310);
+      const minEastX = Math.max(minBacklineX, threat.x + layoutPx(125));
+      const cap = Math.max(minEastX, Math.min(fenceCap, playerCap));
+      const desiredX = Math.max(minEastX, Math.min(cap, threat.x + layoutPx(155)));
+      // Hold X cleanly when already in safe ranged firing pocket on this lane
+      if (
+        px >= minEastX - layoutPx(10) &&
+        px <= cap + layoutPx(4) &&
+        px - threat.x <= layoutPx(220) &&
+        Math.abs(py - y) <= layoutPx(24)
+      ) {
+        return { x: px, y };
+      }
+      return { x: desiredX, y };
+    }
+
+    const petHalf = sprite && Number.isFinite(sprite.displayWidth) && sprite.displayWidth > 0
+      ? Math.min(layoutPx(42), Math.abs(sprite.displayWidth) * 0.34)
+      : layoutPx(tier >= 3 ? 28 : tier === 2 ? 22 : 16);
+    const targetHalf = threat && Number.isFinite(threat.displayHalf) && threat.displayHalf > 0
+      ? Math.min(layoutPx(54), threat.displayHalf * 0.72)
+      : layoutPx(18);
+    const stand = meleeStandPoint(px, py, threat.x, threat.y, targetHalf, petHalf);
+    // Mid-field frontline cap so melee brawls clash around explosive barrels instead of off-screen left edge
+    const minWorldX = hasCam ? camLeft + layoutPx(185) : WORLD_SHIFT_X + layoutPx(112);
+    const minEastX = Math.max(minWorldX, threat.x + petHalf + targetHalf * 0.75 + layoutPx(6));
+    // Already aligned on the monster's Y-lane at a clean face-to-face standoff inside frontline: hold X!
+    if (stand.hold && px >= minWorldX - layoutPx(4)) return { x: px, y };
     let x = stand.x;
-    const y = clampGrass(stand.y);
-    if (player && Number.isFinite(player.x)) {
-      const cap = player.x - layoutPx(4);
-      if (x > cap) x = Math.max(threat.x, cap);
+    const cap = Math.max(minEastX, Math.min(fenceCap, playerCap));
+    if (x > cap) x = cap;
+    if (x < minEastX) x = minEastX;
+    return { x, y: clampSafeY(stand.y) };
+  }
+
+  /**
+   * Tactical staggered guard station when no active threats are on screen:
+   * Frontline triad (Lion top, Panda mid, Dragon bottom) + Backline Phoenix,
+   * gently sidestepping any breakable prop so pets never huddle on a gas pump.
+   * @param {PetActor} actor
+   */
+  _guardPoint(actor) {
+    const camLeft = this.scene?.cameras?.main?.scrollX;
+    if (!Number.isFinite(camLeft)) return null;
+    const id = actor?.role?.id;
+    const tier = this._tierOf(actor);
+    const yMin = grassYMin() + layoutPx(tier >= 3 ? 28 : tier === 2 ? 18 : 10);
+    const yMax = grassYMax() - layoutPx(8);
+    const span = Math.max(1, yMax - yMin);
+    const station = {
+      lion: { dx: 255, frac: 0.20 },
+      panda: { dx: 242, frac: 0.54 },
+      dragon: { dx: 268, frac: 0.84 },
+      phoenix: { dx: 375, frac: 0.40 },
+    }[id] || { dx: 270, frac: 0.5 };
+    const x = camLeft + layoutPx(station.dx);
+    let y = yMin + span * station.frac;
+    // Gently nudge off any nearby breakable prop so pets don't look glued to a crate/pump
+    const props = this.scene?.propManager?.livingProps?.() || [];
+    for (const p of props) {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      if (Math.hypot(x - p.x, y - p.y) < layoutPx(46)) {
+        const pushDir = y <= p.y ? -1 : 1;
+        y = Math.max(yMin, Math.min(yMax, y + pushDir * layoutPx(42)));
+      }
     }
     return { x, y };
+  }
+
+  /**
+   * Smoothly walk into staggered 4-lane guard formation between waves.
+   * @param {PetActor} actor
+   * @param {number} deltaMs
+   */
+  _stepGuardFormation(actor, deltaMs) {
+    const sprite = actor.sprite;
+    if (!sprite) return;
+    const dest = this._guardPoint(actor);
+    if (!dest) {
+      actor.state = 'idle';
+      playLoop(sprite, this._evolvedIdleKey(actor));
+      faceLeft(sprite);
+      this._place(actor);
+      return;
+    }
+    const dx = dest.x - sprite.x;
+    const dy = dest.y - sprite.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= layoutPx(8)) {
+      actor.state = 'idle';
+      playLoop(sprite, this._evolvedIdleKey(actor));
+      faceLeft(sprite);
+      this._place(actor);
+      return;
+    }
+    const step = GAME_CONFIG.PETS.MOVE_SPEED * 0.85 * LAYOUT_SCALE * (deltaMs / 1000);
+    const span = Math.max(dist, 0.001);
+    sprite.x += dx * Math.min(1, step / span);
+    sprite.y += dy * Math.min(1, step / span);
+    actor.state = 'move';
+    const moveKey = this._moveKey(actor);
+    if (moveKey && sprite.scene?.anims?.exists?.(moveKey)) playLoop(sprite, moveKey);
+    else playLoop(sprite, this._evolvedIdleKey(actor));
+    faceLeft(sprite);
+    this._place(actor);
   }
 
   /**
@@ -1901,7 +2346,7 @@ export class PetCombat {
       sprite.y = dest.y;
       actor.leaving = false;
       actor.state = 'idle';
-      playLoop(sprite, this._babyIdleKey(actor));
+      playLoop(sprite, this._evolvedIdleKey(actor));
       faceLeft(sprite);
       this._place(actor);
       return;
@@ -1911,9 +2356,9 @@ export class PetCombat {
     sprite.x += dx * Math.min(1, step / span);
     sprite.y += dy * Math.min(1, step / span);
     actor.state = 'move';
-    const moveKey = actor.role.move;
+    const moveKey = this._moveKey(actor);
     if (moveKey && sprite.scene?.anims?.exists?.(moveKey)) playLoop(sprite, moveKey);
-    else playLoop(sprite, this._babyIdleKey(actor));
+    else playLoop(sprite, this._evolvedIdleKey(actor));
     if (typeof sprite.setFlipX === 'function') sprite.setFlipX(dx > layoutPx(2));
     this._place(actor);
   }
@@ -1922,18 +2367,50 @@ export class PetCombat {
   _place(actor) {
     const sprite = actor.sprite;
     if (!sprite) return;
-    const y = clampGrass(sprite.y);
+    const tier = this._tierOf(actor);
+    const camLeft = this.scene?.cameras?.main?.scrollX;
+    let y = clampGrass(sprite.y);
+    if (Number.isFinite(camLeft)) {
+      const minVisibleX = camLeft + layoutPx(96);
+      if (sprite.x < minVisibleX) sprite.x = minVisibleX;
+      // Keep active fighting pets (not retreating/sleeping) in clean tactical lanes & below top HUD!
+      if (!actor.retreatHeal && !actor.rest && !actor.leaving) {
+        const minBattleX = camLeft + layoutPx(this._isRangedPet(actor) ? 295 : 175);
+        if (sprite.x < minBattleX) sprite.x = minBattleX;
+        const bossUp = !!this.scene?.comboHud?.bossVisible;
+        const phoenixExtraY = this._isRangedPet(actor) && tier >= 3 ? (bossUp ? 64 : 44) : 0;
+        const minHudY = grassYMin() + layoutPx((tier >= 3 ? 28 : tier === 2 ? 18 : 10) + phoenixExtraY);
+        if (y < minHudY) y = minHudY;
+        const maxBattleX = barricadeXAtY(y) - layoutPx(16);
+        if (sprite.x > maxBattleX) sprite.x = maxBattleX;
+      }
+    }
     sprite.y = y;
     actor.x = sprite.x;
     actor.y = y;
     if (!(actor.popLeft > 0) && typeof sprite.setScale === 'function') {
-      sprite.setScale(displayScaleFromY(y));
+      const tier = this._tierOf(actor);
+      const tierMul = tier >= 3 ? 1.35 : tier === 2 ? 1.22 : 1;
+      const baseScale = displayScaleFromY(y) * tierMul;
+      const sq = Number.isFinite(actor.meleeSquash) && actor.meleeSquash > 0 ? actor.meleeSquash : 0;
+      if (sq > 0) {
+        sprite.setScale(baseScale * (1 + 0.16 * sq), baseScale * (1 - 0.10 * sq));
+      } else {
+        sprite.setScale(baseScale);
+      }
     }
     const behind = restingBehindFence(actor);
     if (actor.tucked && !behind) actor.tucked = false;
     const depth = behind ? petSleepDepth(y) : depthFromY(y, -1);
     actor.drawDepth = depth;
     sprite.setDepth?.(depth);
+    sprite.setAlpha?.(actor.retreatHeal ? 0.58 : 1);
+    if (actor.evoAura && actor.evoAura.active !== false) {
+      actor.evoAura.x = sprite.x;
+      actor.evoAura.y = y - layoutPx(2);
+      actor.evoAura.setDepth?.(depth - 2);
+      actor.evoAura.setVisible?.(!actor.retreatHeal);
+    }
     this._syncBars(actor);
     this._syncStars(actor);
   }
@@ -1952,6 +2429,7 @@ export class PetCombat {
       actor.latchId = null;
       actor.state = 'move';
       actor.meleePhase = null;
+      this._resetMeleePose(actor);
     }
     if (actor.rest === 'seek') this._stepSeek(actor, dt);
     else if (actor.rest === 'settle') this._stepSettle(actor, dt);
@@ -1968,11 +2446,12 @@ export class PetCombat {
     actor.sleepSlot = null;
     actor.state = 'idle';
     actor.meleePhase = null;
+    this._resetMeleePose(actor);
     if (was === 'sleep' || was === 'settle' || was === 'seek') {
       this.scene?.events?.emit?.('pet:wake', { petId: actor.role.id });
     }
     faceLeft(actor.sprite);
-    playLoop(actor.sprite, this._babyIdleKey(actor));
+    playLoop(actor.sprite, this._evolvedIdleKey(actor));
   }
 
   /**
@@ -1989,9 +2468,13 @@ export class PetCombat {
     while (left > 0 && actor.meleePhase && guard < 6) {
       guard += 1;
       const use = Math.min(left, Math.max(0, actor.meleeLeft));
-      if (actor.meleePhase === 'windup') this._stepIn(actor, use, pets.WINDUP_MS);
       actor.meleeLeft -= use;
       left -= use;
+      if (actor.meleePhase === 'windup') {
+        this._stepIn(actor, use, pets.WINDUP_MS);
+      } else if (actor.meleePhase === 'recover') {
+        this._stepRecover(actor, pets.RECOVER_MS);
+      }
       if (actor.meleeLeft > 0) break;
       if (actor.meleePhase === 'windup') {
         const gain = this._meleeImpact(actor, zombies);
@@ -1999,12 +2482,14 @@ export class PetCombat {
         kills += gain.kills;
         actor.meleePhase = 'recover';
         actor.meleeLeft = pets.RECOVER_MS;
+        actor.meleeSquash = 1;
         continue;
       }
+      this._resetMeleePose(actor);
       actor.meleePhase = null;
       actor.state = 'idle';
       actor.meleeGap = pets.GAP_MS;
-      if (!this._basicStripLive(actor)) playLoop(actor.sprite, this._babyIdleKey(actor));
+      if (!this._basicStripLive(actor)) playLoop(actor.sprite, this._evolvedIdleKey(actor));
       break;
     }
     this._place(actor);
@@ -2012,14 +2497,192 @@ export class PetCombat {
   }
 
   /**
+   * Apply a relative visual X offset for the forward attack lunge without
+   * permanently drifting the pet into the zombie pack.
    * @param {PetActor} actor
-   * @param {number} use
+   * @param {number} nextOffset
+   */
+  _applyMeleeOffset(actor, nextOffset) {
+    const sprite = actor?.sprite;
+    if (!sprite || !Number.isFinite(sprite.x)) return;
+    const prev = Number.isFinite(actor.meleeOffsetX) ? actor.meleeOffsetX : 0;
+    const target = Number.isFinite(nextOffset) ? nextOffset : 0;
+    const delta = target - prev;
+    if (delta !== 0) {
+      sprite.x += delta;
+      actor.x = sprite.x;
+    }
+    actor.meleeOffsetX = target;
+  }
+
+  /** @param {PetActor} actor */
+  _resetMeleePose(actor) {
+    if (!actor) return;
+    this._applyMeleeOffset(actor, 0);
+    actor.meleeSquash = 0;
+  }
+
+  /**
+   * Brief anticipation pull-back, then a snappy forward lunge toward the zombie.
+   * @param {PetActor} actor
+   * @param {number} _use
    * @param {number} windup
    */
-  _stepIn(actor, _use, _windup) {
-    // Planted swing. Dragon still plays role.attack. The hit stays MELEE.RANGE.
-    // Stepping in during the wind-up walked the pet into the pack.
+  _stepIn(actor, _use, windup) {
     faceLeft(actor?.sprite);
+    const dur = Math.max(1, Number(windup) || 1);
+    const t = Math.max(0, Math.min(1, 1 - (actor.meleeLeft || 0) / dur));
+    const ranged = this._isRangedPet(actor) && Number.isFinite(this.scene?.cameras?.main?.scrollX);
+    const pullBack = layoutPx(ranged ? 2 : 4);
+    const lungePx = layoutPx(ranged ? 5 : 15);
+    let offset;
+    if (t < 0.4) {
+      offset = pullBack * (t / 0.4);
+    } else {
+      const k = (t - 0.4) / 0.6;
+      const eased = k * k;
+      offset = pullBack - (pullBack + lungePx) * eased;
+    }
+    this._applyMeleeOffset(actor, offset);
+  }
+
+  /**
+   * Ease back from the forward lunge to the original stance during recovery.
+   * @param {PetActor} actor
+   * @param {number} recoverMs
+   */
+  _stepRecover(actor, recoverMs) {
+    faceLeft(actor?.sprite);
+    const dur = Math.max(1, Number(recoverMs) || 1);
+    const t = Math.max(0, Math.min(1, 1 - (actor.meleeLeft || 0) / dur));
+    const ranged = this._isRangedPet(actor) && Number.isFinite(this.scene?.cameras?.main?.scrollX);
+    const lungePx = layoutPx(ranged ? 5 : 15);
+    const remain = (1 - t) * (1 - t);
+    this._applyMeleeOffset(actor, -lungePx * remain);
+    actor.meleeSquash = Math.max(0, 1 - t * 1.45);
+  }
+
+  /**
+   * Crisp crimson-gold fire bolt streak when ranged Phoenix fires a basic attack.
+   * @param {PetActor} actor
+   * @param {import('../entities/Zombie.js').Zombie[]} hits
+   */
+  _spawnRangedFireStreak(actor, hits) {
+    const scene = this.scene;
+    const sprite = actor?.sprite;
+    if (!scene?.add?.graphics || !scene?.tweens?.add || !sprite || !hits?.length) return;
+    const target = hits[0];
+    if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return;
+    const sx = sprite.x - layoutPx(14);
+    const sy = sprite.y - layoutPx(18);
+    const tx = target.x;
+    const ty = target.y - layoutPx(16);
+    const gfx = scene.add.graphics();
+    gfx.setDepth?.(depthFromY(Math.max(sprite.y, target.y), 14));
+    gfx.setBlendMode?.(1);
+    gfx.lineStyle(layoutPx(5), 0xff5722, 0.72);
+    gfx.beginPath();
+    gfx.moveTo(sx, sy);
+    gfx.lineTo(tx, ty);
+    gfx.strokePath();
+    gfx.lineStyle(layoutPx(2.2), 0xfff59d, 0.96);
+    gfx.beginPath();
+    gfx.moveTo(sx, sy);
+    gfx.lineTo(tx, ty);
+    gfx.strokePath();
+    gfx.fillStyle(0xffab00, 0.9);
+    gfx.fillCircle(tx, ty, layoutPx(8));
+    scene.tweens.add({
+      targets: gfx,
+      alpha: 0,
+      duration: 170,
+      ease: 'Quad.easeOut',
+      onComplete: () => {
+        if (gfx.active) gfx.destroy();
+      },
+    });
+  }
+
+  /**
+   * Crunchy elemental clash sparks + brief contact flash & target micro-jolt on
+   * melee pet impacts so Boss/elite brawls feel weighty and punchy!
+   * @param {PetActor} actor
+   * @param {import('../entities/Zombie.js').Zombie[]} hits
+   */
+  _spawnMeleeClashSparks(actor, hits) {
+    const scene = this.scene;
+    const sprite = actor?.sprite;
+    if (!scene?.add?.rectangle || !scene?.tweens?.add || !sprite || !hits?.length) return;
+    const accent = PET_ELEMENT_TINT[actor.role?.element] ?? 0xffe082;
+    const primary = hits[0];
+    if (!primary || !Number.isFinite(primary.x) || !Number.isFinite(primary.y)) return;
+    const isHeavy = !!primary.skin?.bossSkills || primary.skin?.id === 'lava-balon' || primary.skin?.id === 'steel-balam' || primary.skin?.id === 'brute';
+    const cx = (sprite.x + primary.x) * 0.5;
+    const cy = primary.y - layoutPx(isHeavy ? 28 : 18);
+    const depth = depthFromY(Math.max(sprite.y, primary.y), 15);
+    const addBlend = globalThis.Phaser?.BlendModes?.ADD ?? 1;
+
+    // Bright contact flash ring
+    if (scene.add?.circle) {
+      const flash = scene.add.circle(cx, cy, layoutPx(isHeavy ? 14 : 9), 0xffffff, 0.72);
+      flash.setStrokeStyle?.(2.5, accent, 0.96);
+      flash.setDepth?.(depth);
+      flash.setBlendMode?.(addBlend);
+      scene.tweens.add({
+        targets: flash,
+        scale: isHeavy ? 2.3 : 1.75,
+        alpha: 0,
+        duration: 150,
+        ease: 'Cubic.easeOut',
+        onComplete: () => {
+          if (flash.active) flash.destroy();
+        },
+      });
+    }
+
+    // Directional clash sparks flying off the hit point
+    const count = isHeavy ? 8 : 5;
+    const palette = [accent, 0xffffff, 0xffe082];
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const dist = layoutPx(isHeavy ? 42 : 28) * (0.6 + Math.random() * 0.6);
+      const sz = layoutPx(isHeavy ? 4.5 : 3.2);
+      const sp = scene.add.rectangle(cx, cy, sz, sz, palette[i % palette.length], 0.96);
+      sp.setDepth?.(depth + 1);
+      sp.setBlendMode?.(addBlend);
+      scene.tweens.add({
+        targets: sp,
+        x: cx + Math.cos(ang) * dist,
+        y: cy + Math.sin(ang) * dist,
+        scale: 0.15,
+        alpha: 0,
+        angle: '+=120',
+        duration: 190 + Math.round(Math.random() * 90),
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          if (sp.active) sp.destroy();
+        },
+      });
+    }
+
+    // Subtle impact squash jolt on hit target body so heavyweight bosses visibly feel every strike
+    const body = primary.body;
+    if (body && body.active && Number.isFinite(body.scaleX) && !primary._joltBusy) {
+      primary._joltBusy = true;
+      const sx = body.scaleX;
+      const sy = body.scaleY;
+      scene.tweens.add({
+        targets: body,
+        scaleX: sx * 0.88,
+        scaleY: sy * 1.1,
+        duration: 55,
+        yoyo: true,
+        ease: 'Quad.easeOut',
+        onComplete: () => {
+          primary._joltBusy = false;
+        },
+      });
+    }
   }
 
   /**
@@ -2029,22 +2692,206 @@ export class PetCombat {
   _meleeImpact(actor, zombies) {
     const sprite = actor.sprite;
     const pets = GAME_CONFIG.PETS.MELEE;
-    const range = layoutPx(pets.RANGE);
-    const yHalf = layoutPx(pets.Y_HALF);
+    const { range, yHalf } = this._basicReach(actor);
     const hits = threatsInShape(zombies, (z) =>
       inForwardBox(sprite?.x ?? actor.x, sprite?.y ?? actor.y, z.x, z.y, range, yHalf)
     );
-    this._showMeleeFan(actor);
-    if (actor.role?.id !== 'dragon') {
+    const ranged = this._isRangedPet(actor) && Number.isFinite(this.scene?.cameras?.main?.scrollX);
+    if (ranged) {
+      this._spawnRangedFireStreak(actor, hits);
+    } else {
+      this._showMeleeFan(actor);
+      if (hits.length > 0) this._spawnMeleeClashSparks(actor, hits);
+    }
+    if (hits.length > 0) {
       this.scene?.audio?.playPetMeleeHit?.();
+      const vamp = this.scene?.perkMods?.petVampHp || 0;
+      if (vamp > 0 && actor.hp > 0 && actor.hp < actor.maxHp) {
+        actor.hp = Math.min(actor.maxHp, actor.hp + vamp);
+      }
+    }
+    if (actor.role?.id !== 'dragon') {
       this.scene?.audio?.playPetBasicAttack?.();
     }
     const color = DAMAGE_COLORS[actor.role.id] || DAMAGE_COLORS.pet;
-    return this._strikeAll(actor, hits, pets.DAMAGE, color, { knockback: true, critChance: 0.22 });
+    const tier = this._tierOf(actor);
+    const tierDmgMult = tier >= 3 ? 1.55 : tier === 2 ? 1.25 : 1;
+    const dmg = Math.max(1, Math.round(pets.DAMAGE * (actor.role?.damageMult || 1) * tierDmgMult));
+    const critChance = Math.min(0.65, 0.22 + (actor.role?.critBonus || 0) + (tier >= 3 ? 0.1 : 0));
+    const result = this._strikeAll(actor, hits, dmg, color, { knockback: true, critChance, melee: true });
+    // Co-op #2: Water Cannon (Wet) x Pet Element Synergies!
+    const syn = this._applyPetWaterSynergy(actor, hits, dmg, zombies);
+    result.gold += syn.gold;
+    result.kills += syn.kills;
+    return result;
   }
 
   /**
-   * One-frame faint cone in front of the pet. MELEE.FAN turns it off.
+   * Co-op #1: Friendly Water Cannon shots passing by a field pet heal HP and
+   * grant a 4s HYPE attack-speed buff (+35%)!
+   * @param {number} charge 1|2|3
+   * @param {number} bx
+   * @param {number} by
+   * @param {object} [bullet]
+   */
+  boostFromWater(charge, bx, by, bullet = null) {
+    if (!Number.isFinite(bx) || !Number.isFinite(by)) return false;
+    const hitR = layoutPx(charge >= 2 ? 56 : 40);
+    if (bullet && !bullet._boostedPetIds) bullet._boostedPetIds = new Set();
+    let boosted = false;
+    for (const actor of this._actors) {
+      if (actor.phase !== 'field' || actor.retreatHeal || !(actor.hp > 0) || !actor.sprite?.active) continue;
+      if (bullet?._boostedPetIds?.has(actor.role.id)) continue;
+      const px = actor.sprite.x;
+      const py = actor.sprite.y - layoutPx(18);
+      if (Math.hypot(bx - px, by - py) > hitR) continue;
+      bullet?._boostedPetIds?.add(actor.role.id);
+      const heal = charge >= 2 ? 40 : 10;
+      actor.hp = Math.min(actor.maxHp, actor.hp + heal);
+      actor.hypeMs = Math.max(actor.hypeMs || 0, 4000);
+      actor.hypeSeq = (actor.hypeSeq || 0) + 1;
+      this._syncBars(actor);
+      this.scene?.unlockAchievement?.('best-buddies');
+      const fxDepth = depthFromY(actor.sprite.y, 14);
+      spawnHealCrossFx(this.scene, px, actor.sprite.y - layoutPx(24), fxDepth);
+      showDamageText(this.scene, px, actor.sprite.y - layoutPx(50), `💧 好爽! +${heal} ⚡HYPE!`, '#40e0ff');
+      // Juicy expanding aqua splash ring + droplets + happy bounce on co-op Water Cannon heal!
+      if (this.scene?.add?.circle && this.scene?.tweens?.add) {
+        const ring = this.scene.add.circle(px, actor.sprite.y - layoutPx(14), layoutPx(14), 0x4fc3f7, 0.24);
+        ring.setStrokeStyle?.(3, 0x80deea, 0.96);
+        ring.setDepth?.(fxDepth);
+        ring.setBlendMode?.(1);
+        this.scene.tweens.add({
+          targets: ring,
+          scale: charge >= 2 ? 2.9 : 2.2,
+          alpha: 0,
+          duration: 320,
+          ease: 'Cubic.easeOut',
+          onComplete: () => {
+            if (ring.active) ring.destroy();
+          },
+        });
+        for (let i = 0; i < 6; i++) {
+          const ang = (Math.PI * 2 * i) / 6 + (Math.random() - 0.5) * 0.4;
+          const drop = this.scene.add.circle(px, actor.sprite.y - layoutPx(18), layoutPx(3), i % 2 ? 0xffe082 : 0x40e0ff, 0.95);
+          drop.setDepth?.(fxDepth + 1);
+          drop.setBlendMode?.(1);
+          const dist = layoutPx(charge >= 2 ? 48 : 34);
+          this.scene.tweens.add({
+            targets: drop,
+            x: px + Math.cos(ang) * dist,
+            y: actor.sprite.y - layoutPx(18) + Math.sin(ang) * dist - layoutPx(12),
+            alpha: 0,
+            scale: 0.2,
+            duration: 300,
+            ease: 'Quad.easeOut',
+            onComplete: () => {
+              if (drop.active) drop.destroy();
+            },
+          });
+        }
+      }
+      boosted = true;
+    }
+    return boosted;
+  }
+
+  /**
+   * Co-op #2: Each of the 4 pets triggers a unique elemental reaction when striking
+   * a zombie drenched by the player's Water Cannon!
+   * @param {PetActor} actor
+   * @param {import('../entities/Zombie.js').Zombie[]} hits
+   * @param {number} baseDmg
+   * @param {import('../entities/Zombie.js').Zombie[]} allZombies
+   */
+  _applyPetWaterSynergy(actor, hits, baseDmg, allZombies) {
+    let gold = 0;
+    let kills = 0;
+    const id = actor?.role?.id;
+    const comboMul = this.scene?.perkMods?.comboDmgMult || 1;
+    for (const z of hits || []) {
+      if (!z?.alive || !z.body || typeof z.isWet !== 'function' || !z.isWet()) continue;
+      z._wetMs = 0;
+      this.scene?.comboHud?.addFever?.(10);
+      this.scene?.unlockAchievement?.('best-buddies');
+      const hx = z.x;
+      const hy = (Number.isFinite(z.visualTop) ? z.visualTop : z.y) - layoutPx(20);
+      if (id === 'phoenix') {
+        // Fire + Wet => STEAM/VAPORIZE! 1.5x burst damage
+        const bonus = Math.max(6, Math.round(baseDmg * 0.75 * comboMul));
+        const killed = z.takeDamage(bonus, { kind: 'pet', crit: true });
+        spawnWaterPetReactionFx(this.scene, hx, z.y, 'phoenix');
+        if (killed) { gold += z.goldValue || 0; kills += 1; }
+      } else if (id === 'panda') {
+        // Ice + Wet => SHATTER/FREEZE! 1.2s root to help player charge L3
+        z.applyRoot?.(1200);
+        spawnWaterPetReactionFx(this.scene, hx, z.y, 'panda');
+      } else if (id === 'lion') {
+        // Electric + Wet => CONDUCT/ZAP! Chain lightning to up to 2 nearby zombies
+        const zapDmg = Math.max(6, Math.round(baseDmg * 0.85 * comboMul));
+        const zapR = layoutPx(135);
+        let chained = 0;
+        let firstChain = null;
+        for (const other of allZombies || []) {
+          if (chained >= 2) break;
+          if (!other?.alive || !other.body || other === z) continue;
+          if (Math.hypot(other.x - z.x, other.y - z.y) > zapR) continue;
+          chained += 1;
+          if (!firstChain) firstChain = other;
+          const killed = other.takeDamage(zapDmg, { kind: 'pet', crit: false });
+          showDamageText(this.scene, other.x, (other.visualTop ?? other.y) - layoutPx(12), zapDmg, '#ffee58');
+          if (killed) { gold += other.goldValue || 0; kills += 1; }
+        }
+        spawnWaterPetReactionFx(this.scene, hx, z.y, 'lion', firstChain);
+      } else if (id === 'dragon') {
+        // Dragon + Wet => TIDAL/CORRODE! Heavy armor-shredding crit bonus
+        const bonus = Math.max(8, Math.round(baseDmg * 1.0 * comboMul));
+        const killed = z.takeDamage(bonus, { kind: 'pet', crit: true });
+        spawnWaterPetReactionFx(this.scene, hx, z.y, 'dragon');
+        if (killed) { gold += z.goldValue || 0; kills += 1; }
+      }
+    }
+    return { gold, kills };
+  }
+
+  /**
+   * Co-op #4: Releasing a full L3 Water Cannon wave triggers an immediate
+   * synchronized crit slash (SYNC!) from every active field pet!
+   * @param {import('../entities/Zombie.js').Zombie[]} zombies
+   */
+  triggerSyncSlash(zombies) {
+    let gold = 0;
+    let kills = 0;
+    const pets = GAME_CONFIG.PETS.MELEE;
+    const range = layoutPx(pets.RANGE) * 1.35;
+    const yHalf = layoutPx(pets.Y_HALF) * 1.4;
+    for (const actor of this._actors) {
+      if (actor.phase !== 'field' || actor.retreatHeal || !(actor.hp > 0) || !actor.sprite?.active) continue;
+      actor.meleeGap = 0;
+      actor.hypeMs = Math.max(actor.hypeMs || 0, 4000);
+      actor.meleeSquash = 1;
+      this._playBasicStrip(actor);
+      this._showMeleeFan(actor);
+      showDamageText(this.scene, actor.sprite.x, actor.sprite.y - layoutPx(48), 'SYNC!', '#ffe066');
+      const hits = threatsInShape(zombies, (z) =>
+        inForwardBox(actor.sprite.x, actor.sprite.y, z.x, z.y, range, yHalf)
+      );
+      if (hits.length > 0) {
+        const dmg = Math.max(1, Math.round(pets.DAMAGE * (actor.role?.damageMult || 1) * 1.5));
+        const gain = this._strikeAll(actor, hits, dmg, '#ffe066', {
+          knockback: true,
+          critChance: 1.0,
+          melee: true,
+        });
+        gold += gain.gold;
+        kills += gain.kills;
+      }
+    }
+    return { gold, kills };
+  }
+
+  /**
+   * Element-tinted crescent swing arc in front of the pet. MELEE.FAN turns it off.
    * @param {PetActor} actor
    */
   _showMeleeFan(actor) {
@@ -2054,9 +2901,11 @@ export class PetCombat {
     this._clearMeleeFan(actor);
     const range = layoutPx(GAME_CONFIG.PETS.MELEE.RANGE);
     const yHalf = layoutPx(GAME_CONFIG.PETS.MELEE.Y_HALF);
-    const node = makeMeleeFan(this.scene, sprite.x, sprite.y, range, yHalf);
+    const tint = PET_ELEMENT_TINT[actor.role?.element] ?? 0xfff4c8;
+    const node = makeMeleeFan(this.scene, sprite.x, sprite.y - layoutPx(12), range, yHalf, tint);
     if (!node) return;
-    actor.meleeFan = { node, life: GAME_CONFIG.PETS.MELEE.FAN_MS };
+    const life = GAME_CONFIG.PETS.MELEE.FAN_MS;
+    actor.meleeFan = { node, life, maxLife: Math.max(1, life) };
     this.fxLog.push('melee-fan');
   }
 
@@ -2067,7 +2916,12 @@ export class PetCombat {
       const fan = actor.meleeFan;
       if (!fan) continue;
       fan.life -= step;
-      if (fan.life <= 0) this._clearMeleeFan(actor);
+      if (fan.life <= 0) {
+        this._clearMeleeFan(actor);
+      } else {
+        const ratio = Math.max(0, Math.min(1, fan.life / (fan.maxLife || 1)));
+        fan.node?.setAlpha?.(ratio * 0.9);
+      }
     }
   }
 
@@ -2439,7 +3293,7 @@ export class PetCombat {
     actor.attackElapsed = 0;
     actor.castSkill = '';
     faceLeft(actor.sprite);
-    playLoop(actor.sprite, this._babyIdleKey(actor));
+    playLoop(actor.sprite, this._evolvedIdleKey(actor));
   }
 
   /**
@@ -3327,13 +4181,22 @@ export class PetCombat {
  * @param {number} threatY
  * @returns {{ x: number, y: number, hold: boolean }}
  */
-export function meleeStandPoint(petX, petY, threatX, threatY) {
+export function meleeStandPoint(petX, petY, threatX, threatY, targetHalf = 0, petHalf = 0) {
   const range = layoutPx(GAME_CONFIG.PETS.MELEE.RANGE);
-  const yHalf = layoutPx(GAME_CONFIG.PETS.MELEE.Y_HALF);
-  if (inForwardBox(petX, petY, threatX, threatY, range, yHalf)) {
-    return { x: petX, y: petY, hold: true };
+  const tightY = layoutPx(10);
+  const hasSizes = (Number.isFinite(targetHalf) && targetHalf > 0) || (Number.isFinite(petHalf) && petHalf > 0);
+  const desiredGap = hasSizes
+    ? Math.min(range * 0.94, Math.max(layoutPx(32), (Number(targetHalf) || 0) + (Number(petHalf) || 0) + layoutPx(8)))
+    : Math.min(range * 0.65, layoutPx(36));
+  // Require tight Y-lane alignment AND non-overlapping minimum separation before swinging!
+  const minNoOverlap = hasSizes ? Math.max(layoutPx(20), desiredGap * 0.72) : layoutPx(12);
+  if (
+    inForwardBox(petX, petY, threatX, threatY, Math.max(range, desiredGap + layoutPx(8)), tightY) &&
+    petX - threatX >= minNoOverlap
+  ) {
+    return { x: petX, y: threatY, hold: true };
   }
-  return { x: threatX + range, y: threatY, hold: false };
+  return { x: threatX + desiredGap, y: threatY, hold: false };
 }
 
 /**
@@ -3405,25 +4268,50 @@ function clampTellPoint(scene, x, y, halfW, halfH) {
  * @param {number} range
  * @param {number} yHalf
  */
-function makeMeleeFan(scene, x, y, range, yHalf) {
+function makeMeleeFan(scene, x, y, range, yHalf, tint = 0xfff4c8) {
   const g = scene?.add?.graphics?.();
   if (g?.lineStyle && g.beginPath) {
-    g.lineStyle(Math.max(1, layoutPx(1)), 0xfff4c8, 0.55);
+    const rOuter = Math.max(layoutPx(18), range * 0.86);
+    const rInner = rOuter * 0.56;
+    const hOuter = Math.max(layoutPx(14), yHalf * 1.05);
+    const hInner = hOuter * 0.65;
+    // Soft element-tinted crescent fill
+    if (g.fillStyle && g.fillPath) {
+      g.fillStyle(tint, 0.34);
+      g.beginPath();
+      g.moveTo(x - rInner * 0.35, y - hInner);
+      g.lineTo(x - rOuter * 0.88, y - hOuter);
+      g.lineTo(x - rOuter, y);
+      g.lineTo(x - rOuter * 0.88, y + hOuter);
+      g.lineTo(x - rInner * 0.35, y + hInner);
+      g.lineTo(x - rInner, y);
+      g.closePath();
+      g.fillPath();
+    }
+    // Outer element glow stroke
+    g.lineStyle(Math.max(2, layoutPx(3.5)), tint, 0.9);
     g.beginPath();
-    g.moveTo(x, y);
-    g.lineTo(x - range, y - yHalf);
-    g.lineTo(x - range * 0.72, y);
-    g.lineTo(x - range, y + yHalf);
-    g.closePath();
+    g.moveTo(x - rInner * 0.45, y - hOuter * 0.95);
+    g.lineTo(x - rOuter * 0.94, y - hOuter * 0.42);
+    g.lineTo(x - rOuter, y);
+    g.lineTo(x - rOuter * 0.94, y + hOuter * 0.42);
+    g.lineTo(x - rInner * 0.45, y + hOuter * 0.95);
     g.strokePath?.();
-    g.setDepth?.(depthFromY(y, 6));
-    g.setAlpha?.(0.7);
+    // Bright white-gold core slash line
+    g.lineStyle(Math.max(1.5, layoutPx(1.8)), 0xffffff, 0.95);
+    g.beginPath();
+    g.moveTo(x - rInner * 0.55, y - hOuter * 0.8);
+    g.lineTo(x - rOuter * 0.88, y);
+    g.lineTo(x - rInner * 0.55, y + hOuter * 0.8);
+    g.strokePath?.();
+    g.setDepth?.(depthFromY(y, 7));
+    g.setAlpha?.(0.9);
     return g;
   }
-  const node = scene?.add?.ellipse?.(x - range * 0.45, y, range, yHalf * 2, 0xfff4c8, 0.18)
-    || scene?.add?.circle?.(x - range * 0.45, y, Math.max(layoutPx(8), yHalf * 0.65), 0xfff4c8, 0.18);
-  node?.setDepth?.(depthFromY(y, 6));
-  node?.setAlpha?.(0.35);
+  const node = scene?.add?.ellipse?.(x - range * 0.45, y, range, yHalf * 2, tint, 0.28)
+    || scene?.add?.circle?.(x - range * 0.45, y, Math.max(layoutPx(8), yHalf * 0.65), tint, 0.28);
+  node?.setDepth?.(depthFromY(y, 7));
+  node?.setAlpha?.(0.5);
   return node || null;
 }
 
@@ -3715,7 +4603,10 @@ export function barricadeThreatGap(zombie) {
  */
 export function inForwardBox(originX, originY, zx, zy, range, yHalf) {
   const dx = originX - zx;
-  if (!(dx >= 0 && dx <= range)) return false;
+  // Strict front-only check: pets face west (-X), so they only hit monsters
+  // strictly in front of them (monster.x < pet.x), never from behind!
+  const minFrontGap = layoutPx(6);
+  if (!(dx >= minFrontGap && dx <= range)) return false;
   return Math.abs(zy - originY) <= yHalf;
 }
 
@@ -3810,31 +4701,88 @@ function strike(scene, zombie, damage, color, opts = {}) {
   const pets = GAME_CONFIG.PETS;
   let amount = Number(damage);
   if (!(amount > 0) || !Number.isFinite(amount)) return { gold: 0, kills: 0, killed: false };
+  const chance = Number.isFinite(opts.critChance) ? opts.critChance : (scene?._zdCrit ?? 0.15);
+  const crit = chance > 0 && Math.random() < chance;
   if (opts.scale > 0 && opts.scale !== 1) amount *= opts.scale;
   if (opts.finisher && zombie.maxHp > 0 && zombie.hp / zombie.maxHp <= pets.T2_FINISHER_HP) {
     amount *= pets.T2_FINISHER_MULT;
   }
   if (opts.ult) amount *= pets.T3_ULT_MULT;
+  if (crit) amount *= 1.65;
   amount = Math.max(1, Math.round(amount));
   if (opts.knockback !== false && typeof zombie.beginPetSlide === 'function') {
-    const px = layoutPx(pets.KNOCKBACK_PX);
-    zombie.beginPetSlide(px, pets.KNOCKBACK_MS);
+    const px = layoutPx(pets.KNOCKBACK_PX) * (crit ? 1.35 : 1);
+    const ms = crit ? Math.round(pets.KNOCKBACK_MS * 1.2) : pets.KNOCKBACK_MS;
+    zombie.beginPetSlide(px, ms);
     scene?.audio?.playPetKnockback?.();
   }
-  if (opts.hitstop !== false) beginHitstop(scene, pets.HITSTOP_HIT_MS);
+  if (opts.hitstop !== false) {
+    beginHitstop(scene, crit ? Math.max(55, pets.HITSTOP_HIT_MS) : pets.HITSTOP_HIT_MS);
+  }
   const hx = zombie.x;
-  const hy = Number.isFinite(zombie.visualTop) ? zombie.visualTop : chestY(zombie);
+  const cy = chestY(zombie);
+  const hy = Number.isFinite(zombie.visualTop) ? zombie.visualTop : cy;
   const goldVal = zombie.goldValue || 0;
-  // Existing display crit. The roll does not change `amount`.
-  // v0.36.25 passes it so a killing crit can play die-critical-hit.
-  const chance = Number.isFinite(opts.critChance) ? opts.critChance : (scene?._zdCrit ?? 0.15);
-  const crit = chance > 0 && Math.random() < chance;
-  const killed = zombie.takeDamage(amount, { kind: 'pet', crit });
+  const killed = zombie.takeDamage(amount, {
+    kind: 'pet',
+    crit,
+    hurtStrip: true,
+    flashMs: crit ? 95 : 70,
+  });
   if (amount > 0) scene?.audio?.playHitImpact?.();
-  showDamageText(scene, hx, hy, amount, color, zombie.id);
-  if (crit) showCritText(scene, hx, hy - layoutPx(12));
+  // Slash VFX + elemental impact sparks on the hit zombie
+  const slashKey = (crit && scene?.textures?.exists?.('fx-slash-ninja'))
+    ? 'fx-slash-ninja'
+    : 'fx-slash-ally-white';
+  if ((opts.melee || crit) && scene?.textures?.exists?.(slashKey)) {
+    const zScale = Math.max(0.85, (zombie.footprintHeight?.() || 84) / 105) * (crit ? 1.25 : 0.95);
+    playLibraryFx(scene, hx, cy, slashKey, {
+      scale: zScale,
+      depth: depthFromY(zombie.y, 7),
+    });
+  }
+  spawnHitSparks(scene, hx, cy, opts.tint ?? 0xfff4c8, crit, zombie.y);
+  showDamageText(scene, hx, hy, amount, crit ? '#ffe066' : color, zombie.id);
+  if (crit) showCritText(scene, hx, hy - layoutPx(14));
   if (killed) return { gold: goldVal, kills: 1, killed: true };
   return { gold: 0, kills: 0, killed: false };
+}
+
+/**
+ * Burst of elemental impact sparks flying leftward off the struck zombie.
+ * @param {Phaser.Scene} scene
+ * @param {number} x
+ * @param {number} y
+ * @param {number} tint
+ * @param {boolean} crit
+ * @param {number} depthY
+ */
+function spawnHitSparks(scene, x, y, tint, crit, depthY) {
+  if (!scene?.add?.rectangle || !scene?.tweens?.add) return;
+  const isMobile = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)')?.matches;
+  const count = isMobile ? (crit ? 5 : 3) : (crit ? 9 : 6);
+  const depth = depthFromY(Number.isFinite(depthY) ? depthY : y, 8);
+  for (let i = 0; i < count; i += 1) {
+    const size = layoutPx(crit ? 3.2 : 2.4);
+    const col = i % 3 === 0 ? 0xffffff : tint;
+    const spark = scene.add.rectangle(x, y, size * 1.6, size, col, 0.95);
+    spark.setDepth?.(depth);
+    // Burst predominantly leftward (away from pet) with vertical spread
+    const angle = Math.PI + (Math.random() - 0.5) * 1.45;
+    const dist = layoutPx((crit ? 26 : 18) + Math.random() * 18);
+    const dur = 160 + Math.round(Math.random() * 100);
+    scene.tweens.add({
+      targets: spark,
+      x: x + Math.cos(angle) * dist,
+      y: y + Math.sin(angle) * dist + layoutPx(4),
+      alpha: 0,
+      scaleX: 0.25,
+      scaleY: 0.25,
+      duration: dur,
+      ease: 'Quad.easeOut',
+      onComplete: () => destroySprite(spark),
+    });
+  }
 }
 
 /**

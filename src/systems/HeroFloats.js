@@ -38,6 +38,10 @@ export class HeroFloats {
     this._solo = false;
     /** One water gun, always visible. Other guns and the cradle stay off. */
     this._waterLock = false;
+    /** Dual loadout: Water Cannon (manual charge) + active Support Sub-Weapon (auto-fire). */
+    this._dualMode = false;
+    /** @type {string|null} */
+    this._subWeaponId = null;
   }
 
   /**
@@ -64,6 +68,22 @@ export class HeroFloats {
   }
 
   /**
+   * Dual weapon float: Water Cannon + active Support Sub-Weapon stay visible
+   * even while moving along the barricade lane.
+   * @param {boolean} on
+   * @param {string|null} [subId]
+   */
+  setDualMode(on, subId = null) {
+    this._dualMode = !!on;
+    this._subWeaponId = subId || null;
+  }
+
+  /** @param {string|null|undefined} id */
+  setSubWeapon(id) {
+    this._subWeaponId = id || null;
+  }
+
+  /**
    * @param {string[]} ids shop order
    */
   setWeapons(ids) {
@@ -75,8 +95,9 @@ export class HeroFloats {
       const key = frontKey(id);
       const sprite = this._makeSprite(key, WEAPON_TRAITS[id]?.tint || 0xffffff);
       if (!sprite) continue;
-      sprite.setVisible(!!this._waterLock);
-      sprite.setAlpha(this._waterLock ? 1 : 0);
+      const alwaysUp = !!this._waterLock || !!this._dualMode;
+      sprite.setVisible(alwaysUp);
+      sprite.setAlpha(alwaysUp ? 1 : 0);
       this._guns.push({ id, sprite, key });
     }
   }
@@ -96,16 +117,20 @@ export class HeroFloats {
     const loneId = this._guns.length === 1 ? this._guns[0].id : null;
     const loneFence =
       this._fenceMounts === true && (loneId === 'water' || loneId === 'sling');
-    const hidden = this._waterLock
+    const alwaysUp = this._waterLock || this._dualMode;
+    const hidden = alwaysUp
       ? false
       : this._fenceMounts === 'all' || loneFence || phase === 'move' || phase === 'hold';
     const scale = Math.abs(girl.scaleX || 1) || 1;
     const shown = this._guns.filter((gun) => {
       if (this._waterLock) return gun.id === 'water';
+      if (this._dualMode) {
+        return gun.id === 'water' || (!!this._subWeaponId && gun.id === this._subWeaponId);
+      }
       return !this._solo || !this._selected || gun.id === this._selected;
     });
     const arc = frontArcFor(shown.length);
-    const settled = this._waterLock || phase === 'fire';
+    const settled = alwaysUp || phase === 'fire';
     const t = settled ? 1 : phase === 'deploy' ? deploy.t || 0 : 0;
     const depth = (girl.depth ?? depthFromY(girl.y)) + 2;
 
@@ -121,10 +146,11 @@ export class HeroFloats {
       }
       // PIXELLAB_HOOK: lone water float Y is WATER_FLOAT_EYE_Y (eye height).
       const off = settled ? { ...arc[shownAt], alpha: 1 } : deployOffset(shownAt, shown.length, t);
-      const selected = this._waterLock || !this._selected || gun.id === this._selected;
+      const selected = alwaysUp || !this._selected || gun.id === this._selected;
       sprite.setVisible(true);
       sprite.setAlpha(phase === 'fire' && !selected ? off.alpha * 0.92 : off.alpha);
-      sprite.setScale(scale);
+      const gunScale = this._dualMode && gun.id !== 'water' ? scale * 0.88 : scale;
+      sprite.setScale(gunScale);
       sprite.setPosition(girl.x + off.x * scale, girl.y + off.y * scale);
       sprite.setDepth(depth + i);
       this._syncBob(gun, phase === 'fire' ? 'fire' : 'float');
@@ -161,7 +187,7 @@ export class HeroFloats {
   muzzleOf(id, girl) {
     const found = this.muzzles().find((muzzle) => muzzle.id === id);
     if (found) return found;
-    if (!this._waterLock || id !== 'water' || !girl) return null;
+    if ((!this._waterLock && !this._dualMode) || id !== 'water' || !girl) return null;
     if (!Number.isFinite(girl.x) || !Number.isFinite(girl.y)) return null;
     const scale = Math.abs(girl.scaleX || 1) || 1;
     const off = frontArcFor(1)[0] || { x: -36, y: -8 };

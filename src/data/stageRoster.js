@@ -11,14 +11,13 @@
  * stay the existing row. A missing strip falls back to `office-worker-v2` only.
  */
 
-/** How many main stages exist. Direct `?stage=` still accepts 1–5. */
-export const STAGE_COUNT = 5;
+/** How many main stages exist. Direct `?stage=` accepts 1–10. */
+export const STAGE_COUNT = 10;
 
 /**
- * Title buttons and the shop Next loop stop here.
- * v0.36.31 opens stage 4 and the stage 5 boss for the demo.
+ * Title buttons and the shop Next loop run through Stage 10.
  */
-export const PLAYABLE_STAGE_CAP = 5;
+export const PLAYABLE_STAGE_CAP = 10;
 
 /**
  * True when the shop's bottom button advances to the next stage.
@@ -41,6 +40,11 @@ export const STAGE_ROSTER = [
   'chef',
   'nurse',
   'brute',
+  'riot',
+  'steel-balam',
+  'building-robot',
+  'mech-giant',
+  'lava-balon',
 ];
 
 /**
@@ -88,8 +92,15 @@ export const STAGE_5_ESCORTS = [
   'mech-giant',
 ];
 
+const STAGE_6_MIX = [...STAGE_4_MIX, 's4-delivery', 'brute', 'mech-giant'];
+const STAGE_7_ESCORTS = [...STAGE_5_ESCORTS, 'nurse', 'brute', 's4-delivery'];
+const STAGE_8_MIX = [...STAGE_6_MIX, 'clown'];
+const STAGE_9_MIX = [...STAGE_8_MIX];
+const STAGE_10_ESCORTS = [...STAGE_7_ESCORTS, 'clown'];
+
 /**
- * Pools by stage. Each stage is the previous mix plus new skins.
+ * Pools by stage. Stages 1–5 preserve exact baseline pools; Stages 6–10 escalate
+ * with heavy elites, brutes, mech giants, and dual bosses.
  * @type {Record<number, string[]>}
  */
 export const EARLY_STAGE_POOLS = {
@@ -98,6 +109,11 @@ export const EARLY_STAGE_POOLS = {
   3: STAGE_3_MIX,
   4: STAGE_4_MIX,
   5: ['lava-balon', ...STAGE_5_ESCORTS],
+  6: STAGE_6_MIX,
+  7: ['steel-balam', ...STAGE_7_ESCORTS],
+  8: STAGE_8_MIX,
+  9: STAGE_9_MIX,
+  10: ['lava-balon', 'steel-balam', ...STAGE_10_ESCORTS],
 };
 
 /**

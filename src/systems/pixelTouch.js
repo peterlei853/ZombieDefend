@@ -55,7 +55,7 @@ function alphaWorld(body, wx, wy) {
  * when a visit asked to stop.
  * @param {object} a
  * @param {object} b
- * @param {{ minAlpha?: number }} [opts]
+ * @param {{ minAlpha?: number, minStep?: number }} [opts]
  * @param {(x: number, y: number) => boolean|void} visit
  */
 function eachOpaqueOverlap(a, b, opts, visit) {
@@ -69,8 +69,10 @@ function eachOpaqueOverlap(a, b, opts, visit) {
   const bottom = Math.min(leftBox.bottom, rightBox.bottom);
   if (!(right > left) || !(bottom > top)) return false;
   const texel = Math.min(worldTexel(a), worldTexel(b));
-  const step = Math.min(1, texel);
-  if (!(step > 0)) return false;
+  const rawStep = Math.min(1, texel);
+  if (!(rawStep > 0)) return false;
+  const minStep = Number.isFinite(opts?.minStep) && opts.minStep > 0 ? opts.minStep : rawStep;
+  const step = Math.max(minStep, rawStep);
   const minAlpha = Number.isFinite(opts?.minAlpha) ? opts.minAlpha : 0;
   for (let y = top + step * 0.5; y < bottom; y += step) {
     for (let x = left + step * 0.5; x < right; x += step) {
@@ -88,7 +90,7 @@ function eachOpaqueOverlap(a, b, opts, visit) {
  * (default 0, so a single painted texel is enough).
  * @param {object} a
  * @param {object} b
- * @param {{ minAlpha?: number }} [opts]
+ * @param {{ minAlpha?: number, minStep?: number }} [opts]
  */
 export function pixelBodiesTouch(a, b, opts = {}) {
   return eachOpaqueOverlap(a, b, opts, () => true);
@@ -96,22 +98,29 @@ export function pixelBodiesTouch(a, b, opts = {}) {
 
 /**
  * World point of the opaque overlap, or null when the bodies miss.
- * The point is the centroid of the shared samples, which on the first
- * touching frame is the contact sliver.
+ * Caps sampling density on large AoE sheets so L2/L3 waves never scan
+ * tens of thousands of sub-pixels per zombie per frame.
  * @param {object} a
  * @param {object} b
- * @param {{ minAlpha?: number }} [opts]
+ * @param {{ minAlpha?: number, minStep?: number }} [opts]
  * @returns {{ x: number, y: number }|null}
  */
 export function pixelBodiesTouchPoint(a, b, opts = {}) {
   let sx = 0;
   let sy = 0;
   let n = 0;
-  eachOpaqueOverlap(a, b, opts, (x, y) => {
+  const span = Math.max(
+    Math.min(Math.abs(a?.displayWidth || 0), Math.abs(b?.displayWidth || 0)),
+    Math.min(Math.abs(a?.displayHeight || 0), Math.abs(b?.displayHeight || 0))
+  );
+  // Small bullets keep exact 1px precision; large AoE sheets stride at ~2.5px.
+  const autoMinStep = span > 40 ? 2.5 : 1;
+  const mergedOpts = opts?.minStep ? opts : { ...opts, minStep: autoMinStep };
+  eachOpaqueOverlap(a, b, mergedOpts, (x, y) => {
     sx += x;
     sy += y;
     n += 1;
-    return false;
+    return n >= 24;
   });
   if (!n) return null;
   return { x: sx / n, y: sy / n };

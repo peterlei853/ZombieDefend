@@ -45,6 +45,8 @@ import {
   unarmedAnimKeys,
 } from '../assets/heroDeploy.js';
 import { PetCombat } from '../systems/PetCombat.js';
+import { PET_LINEUP } from '../assets/petLineup.js';
+import { PET_HP_UPGRADE_ID, PET_HP_UPGRADE_STEP } from '../data/shopList.js';
 
 /** Player sits this many px right of the grass edge (safe zone), in field px. */
 const PLAYER_SAFE_OFFSET = layoutPx(32);
@@ -99,14 +101,23 @@ export class DefenderGroup {
     const ownedNow = this.weapons.ownedIds();
     const mounted = !!(this.fenceMounts || this.waterMounts || this.slingMounts);
     /**
-     * Main stage (and any unmounted loadout that owns water): only the
-     * water gun floats, and it stays out. Racks and other guns stay hidden.
+     * Phase 3 Dual Loadout: Water Cannon (manual charge) + active Support Sub-Weapon
+     * (auto-fire, cycled via Q or HUD click). When only water is owned, stays water-only.
      */
-    this._waterLock = !mounted && ownedNow.includes('water');
-    if (this._waterLock) {
-      this.floats.setWaterLock(true);
-      this.floats.setSolo(true);
-      this.floats.setWeapons(['water']);
+    this._dualLoadout = !mounted && ownedNow.includes('water');
+    this._subWeapons = this._dualLoadout ? ownedNow.filter((id) => id !== 'water') : [];
+    this._subIndex = 0;
+    this.subWeaponId = this._subWeapons[0] || null;
+    this._waterLock = this._dualLoadout && this._subWeapons.length === 0;
+    if (this._dualLoadout) {
+      if (this._subWeapons.length > 0) {
+        this.floats.setDualMode(true, this.subWeaponId);
+        this.floats.setWeapons(ownedNow);
+      } else {
+        this.floats.setWaterLock(true);
+        this.floats.setSolo(true);
+        this.floats.setWeapons(['water']);
+      }
       this.weapons.selectOwned?.('water');
     } else {
       this.floats.setWeapons(ownedNow);
@@ -163,8 +174,12 @@ export class DefenderGroup {
     this.player = this._createPlayerBody(scene, playerX, playerY, playerScale);
     this.weaponProp = this._createWeaponProp(scene, playerX, playerY);
 
-    // v0.36.27: pets normal-attack only. forceSkill still casts when a test calls it.
-    this.petCombat = new PetCombat(scene, { skillsEnabled: false });
+    // Keep clunky legacy pet skill casts disabled; apply shop Pet HP upgrades!
+    const petHpLv = Math.max(0, Math.floor(Number(opts.upgrades?.[PET_HP_UPGRADE_ID]) || 0));
+    this.petCombat = new PetCombat(scene, {
+      skillsEnabled: false,
+      petHpBonus: petHpLv * PET_HP_UPGRADE_STEP,
+    });
 
     // W/S + arrow keys for Y-only move. Touch stick is optional (VirtualControls).
     const keyboard = scene.input.keyboard;
@@ -267,6 +282,18 @@ export class DefenderGroup {
     );
   }
 
+  /**
+   * Summon a pet directly by its roster id ('phoenix' | 'panda' | 'lion' | 'dragon').
+   * Used when auto-deploying pets purchased in the Shop (or unlocked via secret code).
+   * @param {string} petId
+   * @param {import('./Zombie.js').Zombie[]} zombies
+   */
+  summonPetById(petId, zombies) {
+    const idx = PET_LINEUP.findIndex((p) => p.id === petId);
+    if (idx < 0) return { ok: false, reason: 'missing' };
+    return this.summonPet(idx, zombies);
+  }
+
   /** Living summoned pets for zombie aggro. */
   fieldPets() {
     return this.petCombat?.fieldPets() || [];
@@ -275,6 +302,45 @@ export class DefenderGroup {
   /** Water float stays out. Other guns and mounts are not shown. */
   get waterLocked() {
     return !!this._waterLock;
+  }
+
+  /** True when running dual loadout (Water Cannon manual + auto-firing sub-weapon). */
+  get dualLoadout() {
+    return !!this._dualLoadout;
+  }
+
+  /**
+   * Cycle active support sub-weapon (Q key or HUD tap).
+   * @returns {string|null} newly active sub-weapon id, or null if < 2 sub-weapons owned
+   */
+  cycleSubWeapon() {
+    if (!this._dualLoadout || this._subWeapons.length < 2) return null;
+    this._subIndex = (this._subIndex + 1) % this._subWeapons.length;
+    this.subWeaponId = this._subWeapons[this._subIndex];
+    this.floats?.setSubWeapon?.(this.subWeaponId);
+    return this.subWeaponId;
+  }
+
+  /**
+   * Directly equip an owned support sub-weapon by id (keys 2–6 or hotbar click).
+   * @param {string} id
+   * @returns {{ ok: boolean, id?: string, reason?: string }}
+   */
+  selectSubWeapon(id) {
+    if (!id) return { ok: false, reason: 'missing' };
+    if (id === 'water') {
+      return { ok: true, id: 'water' };
+    }
+    if (!this._dualLoadout) {
+      const ok = !!this.weapons.selectOwned?.(id);
+      return ok ? { ok: true, id } : { ok: false, reason: 'locked' };
+    }
+    const idx = this._subWeapons.indexOf(id);
+    if (idx < 0) return { ok: false, reason: 'locked' };
+    this._subIndex = idx;
+    this.subWeaponId = id;
+    this.floats?.setSubWeapon?.(this.subWeaponId);
+    return { ok: true, id };
   }
 
   /** True while a tier-3 ultimate letterbox is holding combat. */
@@ -320,33 +386,33 @@ export class DefenderGroup {
     const manualStage = !this.fenceMounts && !this.waterMounts && !this.slingMounts;
     if (this._frontFloat) {
       const moving = dy !== 0 || dx !== 0;
-      // Water stays deployed. Up/down does not put the gun away or block a shot.
-      if (this._waterLock) {
+      const alwaysDeployed = this._dualLoadout || this._waterLock;
+      // Water + support sub-weapon stay deployed while moving along the lane.
+      if (alwaysDeployed) {
         this._deploy = { phase: 'fire', holdMs: 0, deployMs: 0, t: 1, canFire: true };
       } else {
         this._deploy = stepDeploy(this._deploy, moving, deltaMs);
       }
-      const fenceSlot = this._waterLock ? null : (this.fenceMounts?.aligned(this.player.y) || null);
-      if (!this._waterLock) this.fenceMounts?.setActive(fenceSlot ? fenceSlot.index : -1);
+      const fenceSlot = alwaysDeployed ? null : (this.fenceMounts?.aligned(this.player.y) || null);
+      if (!alwaysDeployed) this.fenceMounts?.setActive(fenceSlot ? fenceSlot.index : -1);
       if (fenceSlot?.weaponId) this.weapons.selectOwned(fenceSlot.weaponId);
-      const waterSlot = this.fenceMounts || this._waterLock ? null : (this.waterMounts?.aligned(this.player.y) || null);
-      if (!this.fenceMounts && !this._waterLock) this.waterMounts?.setActive(waterSlot ? waterSlot.index : -1);
-      const slingSlot = this.fenceMounts || this._waterLock ? null : (this.slingMounts?.aligned(this.player.y) || null);
-      if (!this.fenceMounts && !this._waterLock) this.slingMounts?.setActive(slingSlot ? slingSlot.index : -1);
+      const waterSlot = this.fenceMounts || alwaysDeployed ? null : (this.waterMounts?.aligned(this.player.y) || null);
+      if (!this.fenceMounts && !alwaysDeployed) this.waterMounts?.setActive(waterSlot ? waterSlot.index : -1);
+      const slingSlot = this.fenceMounts || alwaysDeployed ? null : (this.slingMounts?.aligned(this.player.y) || null);
+      if (!this.fenceMounts && !alwaysDeployed) this.slingMounts?.setActive(slingSlot ? slingSlot.index : -1);
       const ownedIds = this.weapons.ownedIds();
       const skinId = this.weapons.getSkin?.()?.id || null;
       const triggerHeld = !!this.triggerHeld;
       const triggerPulsed = !!this.triggerPulsed;
       const command =
-        !this._waterLock &&
+        !alwaysDeployed &&
         !manualStage &&
         this._deploy.phase === 'fire' &&
         (!!fenceSlot ||
           (!!waterSlot && ownedIds.includes('water')) ||
           (!!slingSlot && ownedIds.includes('sling')));
-      if (this._waterLock) {
-        // v0.36.26: charge and shot release do not take the body.
-        // Up/down keeps the walk. Standing stays on the deploy rest.
+      if (alwaysDeployed) {
+        // Charge and shot release do not take the body; up/down keeps walking.
         this._syncWaterLockPose(moving, dy, dx);
       } else {
         const attacking = this._deploy.phase === 'fire' && triggerHeld;
@@ -354,20 +420,21 @@ export class DefenderGroup {
           this._updateUnarmedPose(this._deploy.phase, dy, dx, { command });
         }
       }
-      this.floats?.setSelected(this._waterLock ? 'water' : skinId);
+      this.floats?.setSelected(alwaysDeployed ? 'water' : skinId);
+      if (this._dualLoadout) this.floats?.setSubWeapon?.(this.subWeaponId);
       this.floats?.sync(
         this.player,
-        this._waterLock
+        alwaysDeployed
           ? { phase: triggerHeld ? 'fire' : 'float', t: 1, canFire: true }
           : this._deploy
       );
       const visualScale = Math.abs(this.player.scaleX || 1) / LAYOUT_SCALE;
       const muzzles = this.fenceMounts ? [] : this.floats?.muzzles() || [];
-      const waterMuzzle = this._waterLock
+      const waterMuzzle = alwaysDeployed
         ? this.floats?.muzzleOf?.('water', this.player) || null
         : muzzles.find((muzzle) => muzzle.id === 'water') || null;
       const chargeWater =
-        this._waterLock ||
+        alwaysDeployed ||
         (!manualStage && !this.fenceMounts && ownedIds.length === 1 && ownedIds[0] === 'water');
       const floatSlot =
         chargeWater && waterMuzzle
@@ -381,18 +448,20 @@ export class DefenderGroup {
         this.bullets,
         {
           frontFloat: true,
-          canFire: this._waterLock ? true : this._deploy.canFire,
+          canFire: alwaysDeployed ? true : this._deploy.canFire,
           muzzles,
           waterMount: floatSlot || waterSlot,
           waterCharge: chargeWater,
           waterHeld: chargeWater ? triggerHeld : !!this.waterHeld,
           waterPulsed: chargeWater ? triggerPulsed : false,
+          dualMode: this._dualLoadout && !!this.subWeaponId,
+          subWeaponId: this.subWeaponId,
           manualFire: manualStage,
           triggerHeld,
-          selectedId: this._waterLock ? 'water' : skinId,
+          selectedId: alwaysDeployed ? 'water' : skinId,
           slingFromMount: !!this.slingMounts,
           slingMount: slingSlot,
-          fenceOnly: !!this.fenceMounts && !this._waterLock,
+          fenceOnly: !!this.fenceMounts && !alwaysDeployed,
           fenceMount: fenceSlot,
           visualScale,
           scaleX: this.player.scaleX,
@@ -867,16 +936,19 @@ export class DefenderGroup {
   }
 
   /**
-   * Resolve bullet ↔ zombie hits (per-pellet shotgun). Pet strikes are not bullets.
+   * Resolve bullet ↔ zombie & breakable-prop hits. Pet strikes are not bullets.
    * Pair living bodies first, then damage — never splice or takeDamage mid-scan.
-   * A zombie killed by an earlier pellet is skipped by later pellets.
+   * A target destroyed by an earlier pellet is skipped by later pellets.
    * @param {import('./Zombie.js').Zombie[]} zombies
+   * @param {import('./BreakableProp.js').BreakableProp[]} [props]
    * @returns {{ gold: number, kills: number }}
    */
-  resolveHits(zombies) {
+  resolveHits(zombies, props = []) {
     let gold = 0;
     let kills = 0;
-    const list = Array.isArray(zombies) ? zombies : [];
+    const zombieList = Array.isArray(zombies) ? zombies : [];
+    const propList = Array.isArray(props) ? props : [];
+    const list = propList.length ? zombieList.concat(propList) : zombieList;
     this.weapons.armHits?.(list, this.bullets);
     /** @type {Set<number>} */
     const remove = new Set();
@@ -887,6 +959,10 @@ export class DefenderGroup {
     // throw on the next bounds read (the old shotgun hang).
     for (let i = 0; i < this.bullets.length; i++) {
       const b = this.bullets[i];
+      // Co-op #1: Water Cannon shots passing by a friendly pet heal + grant HYPE attack speed!
+      if (b?.weaponId === 'water' && b.gfx?.active) {
+        this.petCombat?.boostFromWater?.(b.charge || 1, b.gfx.x, b.gfx.y, b);
+      }
       if (!b?.gfx || b.gfx.active === false) {
         remove.add(i);
         continue;

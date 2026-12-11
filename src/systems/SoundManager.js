@@ -371,6 +371,25 @@ export function weaponShotKey(skin, profile) {
  */
 const SANDBOX_PET_PREVIEW_AUDIO = new Set(['pet-summon', 'pet-recall']);
 
+/** Catalog-only BGM / superseded water cues that runtime scenes never play. */
+const CATALOG_ONLY_AUDIO = new Set([
+  'bgm-stage-chiptune-G',
+  'bgm-boss-chiptune-H',
+  'sfx-water-charge-l2',
+  'sfx-water-charge-l3',
+  'sfx-water-charge-loop',
+  'sfx-water-release-l1',
+  'sfx-water-release-l2',
+  'sfx-water-release-l3',
+  'sfx-water-impact-l1',
+  'sfx-water-impact-l2',
+  'sfx-water-impact-l3',
+  'sfx-zombie-s4-delivery-growl',
+  'sfx-zombie-s4-delivery-hit',
+  'sfx-zombie-s4-delivery-hurt',
+  'sfx-zombie-s4-delivery-death',
+]);
+
 /** Basenames of the approved 1-weapon ear preview. GAME_AUDIO key = filename without .mp3. */
 export const WATER_EAR_PREVIEW_KEYS = Object.freeze([
   'sfx-charge-l1-blue',
@@ -451,6 +470,7 @@ export function preloadGameAudio(scene, _options = {}) {
   }
   for (const clip of clips) {
     if (SANDBOX_PET_PREVIEW_AUDIO.has(clip.key)) continue;
+    if (!_options.sandbox && CATALOG_ONLY_AUDIO.has(clip.key)) continue;
     if (typeof cache?.exists === 'function' && cache.exists(clip.key)) continue;
     loader.audio(clip.key, clip.url);
   }
@@ -500,6 +520,14 @@ export class SoundManager {
     const begin = () => {
       this._bgmUnlock = null;
       if (this._disposed || !this._bgmAllowed || this._bgmKey !== key) return;
+      if (typeof sound.get === 'function') {
+        const existing = sound.get(key);
+        if (existing?.isPlaying) {
+          this._bgm = existing;
+          this._bgmKey = key;
+          return;
+        }
+      }
       this._stopBgmNow();
       try {
         const bgm = sound.add(key, { loop: true, volume: AUDIO_VOLUME.bgm });
@@ -656,6 +684,45 @@ export class SoundManager {
     if (this._disposed) return;
     this._stopDragonVoice();
     this._dragonVoice = this._cue('sfx-pet-dragon-attack', 0.3, 0);
+  }
+
+  /** Secret easter-egg beast roar (10 clicks on Title "Z"). */
+  playSecretRoar() {
+    if (this._disposed) return false;
+    const keys = ['ult-dragon', 'sfx-boss-balun-skill', 'sfx-pet-dragon-attack'];
+    for (const key of keys) {
+      if (this.scene?.cache?.audio?.exists?.(key)) {
+        const clip = this._cue(key, 0.9, 0);
+        if (clip) return true;
+      }
+    }
+    try {
+      const ctx = this.scene?.sound?.context || (typeof AudioContext !== 'undefined' ? new AudioContext() : null);
+      if (!ctx) return false;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(50, now + 0.95);
+      osc2.frequency.setValueAtTime(110, now);
+      osc2.frequency.exponentialRampToValueAtTime(36, now + 0.95);
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.35, now + 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+      osc.connect(gain);
+      osc2.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 1.08);
+      osc2.stop(now + 1.08);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /**
@@ -1033,11 +1100,21 @@ export class SoundManager {
     this.startBgm(BGM_VICTORY_KEY);
   }
 
-  /** Stop the bed and drop unlock hooks. One-shots already queued still flush. */
-  dispose() {
+  /**
+   * Stop the bed (unless handed off across menu scenes) and drop unlock hooks.
+   * @param {{ keepBgm?: boolean }} [opts]
+   */
+  dispose(opts = {}) {
     this._disposed = true;
     this.stopWaterChargeLoop();
-    this.stopBgm();
+    if (opts?.keepBgm) {
+      this._bgmAllowed = false;
+      this._bgmKey = null;
+      this._clearBgmUnlock();
+      this._bgm = null;
+    } else {
+      this.stopBgm();
+    }
     this._stopFireVoice();
     this._stopPriorityCharge();
     this._stopDragonVoice();

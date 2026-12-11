@@ -29,8 +29,18 @@ export const PET_LINEUP = [
     id: 'phoenix',
     element: 'fire',
     elementZh: '火',
+    roleTagZh: '火・遠程穿透',
+    roleDescZh: '高攻火羽壓制，適合穩陣流',
+    maxHp: 100,
+    speedMult: 1.05,
+    damageMult: 1.1,
+    critBonus: 0.08,
     key: 'pet-phoenix-baby-idle',
     move: 'pet-phoenix-baby-move',
+    youngIdle: 'pet-phoenix-young-idle',
+    youngMove: 'pet-phoenix-young-move',
+    ancientIdle: 'pet-phoenix-ancient-idle',
+    ancientMove: 'pet-phoenix-ancient-move',
     skill: 'pet-phoenix-baby-skill',
     hurt: 'pet-phoenix-baby-hurt',
     // PIXELLAB_HOOK: 8×64 attack beside pet-phoenix-baby-claw. Basic swing plays this key.
@@ -49,8 +59,18 @@ export const PET_LINEUP = [
     id: 'panda',
     element: 'ice',
     elementZh: '冰',
+    roleTagZh: '冰・重裝肉盾',
+    roleDescZh: '170高血量＋冰凍控場幫蓄力',
+    maxHp: 170,
+    speedMult: 0.9,
+    damageMult: 0.95,
+    critBonus: 0,
     key: 'pet-panda-baby-idle',
     move: 'pet-panda-baby-move',
+    youngIdle: 'pet-panda-young-idle',
+    youngMove: 'pet-panda-young-move',
+    ancientIdle: 'pet-panda-ancient-idle',
+    ancientMove: 'pet-panda-ancient-move',
     skill: 'pet-panda-baby-skill',
     hurt: 'pet-panda-baby-hurt',
     // PIXELLAB_HOOK: 8×48 attack beside pet-panda-baby-claw. Basic swing plays this key.
@@ -69,8 +89,18 @@ export const PET_LINEUP = [
     id: 'lion',
     element: 'electric',
     elementZh: '電',
+    roleTagZh: '電・暴擊刺客',
+    roleDescZh: '高速切入＋高暴擊斬殺殘血',
+    maxHp: 110,
+    speedMult: 1.25,
+    damageMult: 1.15,
+    critBonus: 0.18,
     key: 'pet-lion-baby-idle',
     move: 'pet-lion-baby-move',
+    youngIdle: 'pet-lion-young-idle',
+    youngMove: 'pet-lion-young-move',
+    ancientIdle: 'pet-lion-ancient-idle',
+    ancientMove: 'pet-lion-ancient-move',
     skill: 'pet-lion-baby-skill',
     hurt: 'pet-lion-baby-hurt',
     // PIXELLAB_HOOK: 8×52 attack beside pet-lion-baby-claw. Basic swing plays this key.
@@ -88,8 +118,18 @@ export const PET_LINEUP = [
     id: 'dragon',
     element: 'poison',
     elementZh: '毒',
+    roleTagZh: '毒・群怪剋星',
+    roleDescZh: '大鎚清場＋毒火持續灼燒',
+    maxHp: 135,
+    speedMult: 0.96,
+    damageMult: 1.15,
+    critBonus: 0.05,
     key: 'pet-dragon-baby-idle',
     move: 'pet-dragon-baby-move',
+    youngIdle: 'pet-dragon-young-idle',
+    youngMove: 'pet-dragon-young-move',
+    ancientIdle: 'pet-dragon-ancient-idle',
+    ancientMove: 'pet-dragon-ancient-move',
     skill: 'pet-dragon-baby-skill',
     hurt: 'pet-dragon-baby-hurt',
     // PIXELLAB_HOOK: 8×64 v1.1 overhead slam. Basic swing plays this key, not claw.
@@ -122,6 +162,10 @@ export const PET_STAGE_KEYS = new Set([
     [
       pet.key,
       pet.move,
+      pet.youngIdle,
+      pet.youngMove,
+      pet.ancientIdle,
+      pet.ancientMove,
       pet.skill,
       pet.hurt,
       pet.attack,
@@ -150,17 +194,85 @@ export const PET_STAGE_KEYS = new Set([
  */
 export const PET_SAFE_OFFSET = layoutPx(14);
 
+/** Active tile keys actually drawn by campusFill.js. */
+const ACTIVE_TILE_KEYS = new Set([
+  'path-campus-00',
+  'path-campus-lawn-01',
+  'path-concrete-sidewalk-02',
+  'path-asphalt-yellow-03',
+  'path-cobble-street-04',
+  'path-dirt-05',
+  'path-metal-grate-walkway-06',
+  'wall-brick-apartment-00',
+  'wall-brick-apartment-01',
+  'wall-brick-apartment-02',
+  'wall-brick-apartment-03',
+  'wall-brick-apartment-04',
+  'wall-brick-apartment-05',
+]);
+
+/** Active extra sky plates drawn by stageBackdrop.js. */
+const ACTIVE_M2_RUKU_SKIES = new Set([
+  'bg-m2-campus-night',
+  'bg-m2-residential-street',
+  'bg-m2-night-apartments',
+  'bg-m2-crane-skyline',
+  'bg-m2-rooftop-night',
+]);
+
+/** Active street / barricade props drawn on Stage or sandbox mounts. */
+const ACTIVE_STREET_PROPS = new Set([
+  'fence-damage-none',
+  'fence-damage-mid',
+  'fence-damage-low',
+  'prop-fence-intact',
+  'prop-street-lamp',
+  'prop-bench',
+  'prop-bollard',
+  'prop-fire-hydrant',
+  'prop-trash-can',
+  'prop-traffic-cone',
+  'prop-street-grate',
+  'prop-dumpster',
+  'prop-manhole',
+  'prop-dumpster-green',
+  // Breakable stage clutter & explosive oil barrels
+  'prop-oil-barrel',
+  'prop-barrel',
+  'prop-wood-crate',
+  'prop-crate',
+  'prop-crate-stack',
+  'prop-cardboard-box',
+  'prop-trash-bags',
+  'prop-fire-extinguisher',
+]);
+
 /**
- * Stage load filter. Non-pet categories pass through. From `pets`, the
- * baby body strips (including the Wave2 attack keys), HUD icons, and all
- * twelve cast strips plus skill FX are queued. Young / ancient idle,
- * move, and hurt stay unloaded.
- * @param {{ category?: string, key?: string }} asset
+ * Stage load filter. Skips hundreds of catalog-only tiles, unused interior
+ * sky plates, and unwired UI mockups while keeping every active runtime key.
+ * @param {{ category?: string, key?: string, path?: string }} asset
  */
 export function stageLibraryFilter(asset) {
   if (!asset) return false;
-  if (asset.category !== 'pets') return true;
-  return PET_STAGE_KEYS.has(asset.key);
+  const p = String(asset.path || '');
+  const k = String(asset.key || '');
+  if (asset.category === 'pets') {
+    return PET_STAGE_KEYS.has(k);
+  }
+  if (p.startsWith('assets/library/tiles/')) {
+    return ACTIVE_TILE_KEYS.has(k);
+  }
+  if (p.startsWith('assets/library/environment/tiles/')) {
+    return false;
+  }
+  if (p.startsWith('assets/library/backgrounds/m2-ruku/')) {
+    return ACTIVE_M2_RUKU_SKIES.has(k);
+  }
+  if (p.startsWith('assets/library/environment/street/')) {
+    if (k.startsWith('barricade-') || k.includes('-mount')) return true;
+    return ACTIVE_STREET_PROPS.has(k);
+  }
+  return true;
 }
 
 /** @param {string} id */

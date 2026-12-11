@@ -22,25 +22,28 @@ export function titleStageButtonFrames(width, height) {
     t: panelTop + PARCHMENT_FILL.t,
     b: panelTop + PARCHMENT_FILL.b,
   };
+  const cols = Math.min(5, STAGE_COUNT);
   const btnW = 73 * STAGE_BUTTON_SCALE;
   const btnH = 33 * STAGE_BUTTON_SCALE;
-  const gap = 4;
-  const rowW = STAGE_COUNT * btnW + (STAGE_COUNT - 1) * gap;
-  let x = (inner.l + inner.r) / 2 - rowW / 2 + btnW / 2;
-  const y = inner.t + 28;
+  const gapX = 4;
+  const gapY = 6;
+  const rowW = cols * btnW + (cols - 1) * gapX;
+  const startX = (inner.l + inner.r) / 2 - rowW / 2 + btnW / 2;
+  const startY = STAGE_COUNT > 5 ? inner.t + 18 : inner.t + 28;
   /** @type {{ stage: number, x: number, y: number, w: number, h: number, scale: number, gated: boolean }[]} */
   const frames = [];
   for (let stage = 1; stage <= STAGE_COUNT; stage += 1) {
+    const col = (stage - 1) % cols;
+    const rowIdx = Math.floor((stage - 1) / cols);
     frames.push({
       stage,
-      x,
-      y,
+      x: startX + col * (btnW + gapX),
+      y: startY + rowIdx * (btnH + gapY),
       w: btnW,
       h: btnH,
       scale: STAGE_BUTTON_SCALE,
       gated: stage > PLAYABLE_STAGE_CAP,
     });
-    x += btnW + gap;
   }
   return { frames, inner };
 }

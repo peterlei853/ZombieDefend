@@ -45,13 +45,20 @@ export class WaveManager {
       const span = Math.max(0.05, def.endSec - def.startSec);
       const pin = this._pinIndex(def);
       for (let i = 0; i < def.total; i++) {
-        // Spread evenly; slight jitter so packs aren't perfectly synced
-        const t = waveSpawnNominalSec(def, i);
-        const jitter = (Math.random() - 0.5) * (span / def.total) * 0.6;
-        const time = Math.min(def.endSec - 0.01, Math.max(def.startSec, t + jitter));
         const archetype = this._pickArchetype(def.archetypes);
         // One pinned slot. HP, speed, DPS, and gold stay on the rolled row.
         if (i === pin) archetype.skin = def.guaranteeSkin;
+        // Bosses enter right after the Boss Warning banner (~1.8s after wave start)
+        // instead of waiting in the middle of a 38-second wave window!
+        let time;
+        if (archetype.boss) {
+          time = Math.min(def.endSec - 0.01, def.startSec + 1.8);
+        } else {
+          // Spread evenly; slight jitter so packs aren't perfectly synced
+          const t = waveSpawnNominalSec(def, i);
+          const jitter = (Math.random() - 0.5) * (span / def.total) * 0.6;
+          time = Math.min(def.endSec - 0.01, Math.max(def.startSec, t + jitter));
+        }
         this.queue.push({
           time,
           wave: def.wave,

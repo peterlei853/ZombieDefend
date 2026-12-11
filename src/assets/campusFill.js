@@ -49,17 +49,14 @@ const PROP_STAMPS = [
 ];
 
 /**
- * Paint a near sidewalk from the recommended sets, a short façade row,
- * and a handful of street props. Returns false when the tiles are not loaded.
- * @param {Phaser.Scene} scene
+ * Left-side decorative clutter has been cleared so the spawn side stays clean
+ * and every prop on the battlefield is randomly generated and breakable via
+ * BreakablePropManager.
+ * @param {Phaser.Scene} _scene
  * @returns {boolean}
  */
-export function drawCampusFill(scene) {
-  if (!scene?.add?.image || !scene.textures?.exists) return false;
-  const paths = drawPathBand(scene);
-  const walls = drawFacades(scene);
-  const props = drawStreetProps(scene);
-  return paths || walls || props;
+export function drawCampusFill(_scene) {
+  return false;
 }
 
 /**

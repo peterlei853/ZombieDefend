@@ -20,6 +20,9 @@ const config = {
   height: GAME_HEIGHT,
   parent: 'game-host',
   backgroundColor: '#0b0f14',
+  input: {
+    activePointers: 4,
+  },
   scene: [BootScene, TitleScene, PetSelectScene, StageScene, ShopScene],
   scale: {
     mode: Phaser.Scale.FIT,

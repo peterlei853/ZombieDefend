@@ -1,6 +1,7 @@
 import { APP_VERSION } from '../data/GameConfig.js';
 import { departLine } from '../data/narrationCopy.js';
 import { isOpeningPetId, PET_SELECT_ROSTER, spriteKeyForPet } from '../data/petSelectRoster.js';
+import { petRole } from '../assets/petLineup.js';
 import { clampStage } from '../data/stageRoster.js';
 import { SoundManager } from '../systems/SoundManager.js';
 import { createNarrationToast } from '../ui/NarrationToast.js';
@@ -71,12 +72,12 @@ export default class PetSelectScene extends Phaser.Scene {
       depth: 4,
     });
 
-    const cardW = 220;
-    const cardH = 300;
-    const gap = 24;
+    const cardW = 240;
+    const cardH = 336;
+    const gap = 22;
     const total = PET_SELECT_ROSTER.length * cardW + (PET_SELECT_ROSTER.length - 1) * gap;
     let x = width / 2 - total / 2 + cardW / 2;
-    const y = 340;
+    const y = 345;
     PET_SELECT_ROSTER.forEach((pet, index) => {
       this._addCard(pet, x, y, cardW, cardH, index);
       x += cardW + gap;
@@ -99,20 +100,29 @@ export default class PetSelectScene extends Phaser.Scene {
 
     this._refresh();
 
+    this._keepMenuBgm = false;
     this.audio = new SoundManager(this);
     this.events.once('shutdown', () => {
-      this.audio?.dispose();
+      this.audio?.dispose({ keepBgm: this._keepMenuBgm });
       this.audio = null;
     });
     this.audio.startTitleBgm();
 
     const keys = this.input.keyboard;
-    keys?.on('keydown-ONE', () => this._select(PET_SELECT_ROSTER[0].id));
-    keys?.on('keydown-TWO', () => this._select(PET_SELECT_ROSTER[1].id));
-    keys?.on('keydown-THREE', () => this._select(PET_SELECT_ROSTER[2].id));
-    keys?.on('keydown-FOUR', () => this._select(PET_SELECT_ROSTER[3].id));
-    keys?.on('keydown-ENTER', () => this._confirm());
-    keys?.on('keydown-ESC', () => this._back());
+    if (keys) {
+      const bindings = [
+        ['keydown-ONE', () => this._select(PET_SELECT_ROSTER[0].id)],
+        ['keydown-TWO', () => this._select(PET_SELECT_ROSTER[1].id)],
+        ['keydown-THREE', () => this._select(PET_SELECT_ROSTER[2].id)],
+        ['keydown-FOUR', () => this._select(PET_SELECT_ROSTER[3].id)],
+        ['keydown-ENTER', () => this._confirm()],
+        ['keydown-ESC', () => this._back()],
+      ];
+      for (const [ev, handler] of bindings) keys.on(ev, handler);
+      this.events.once('shutdown', () => {
+        for (const [ev, handler] of bindings) keys.off(ev, handler);
+      });
+    }
   }
 
   /**
@@ -133,25 +143,49 @@ export default class PetSelectScene extends Phaser.Scene {
     frame.on('pointerup', () => this._select(pet.id));
 
     // PIXELLAB_HOOK: existing catalog head. No new card texture.
-    const head = addKitImage(this, x, y - 36, pet.headKey, { scale: 3, depth: 4 });
+    const head = addKitImage(this, x, y - 64, pet.headKey, { scale: 2.8, depth: 4 });
     if (!head) {
-      const swatch = this.add.rectangle(x, y - 36, 96, 96, pet.swatch, 1);
+      const swatch = this.add.rectangle(x, y - 64, 92, 92, pet.swatch, 1);
       swatch.setStrokeStyle(3, 0xf6e7c2);
       swatch.setScrollFactor(0);
       swatch.setDepth(4);
     }
 
-    addKitText(this, x, y + 78, pet.label, {
+    const role = petRole(pet.id);
+    const tagColors = {
+      fire: '#ff9e80',
+      ice: '#81d4fa',
+      electric: '#ffee58',
+      poison: '#aed581',
+    };
+
+    addKitText(this, x, y + 36, pet.label, {
       font: FONT_HUD,
       size: 16,
       depth: 4,
     });
-    addKitText(this, x, y + 108, pet.labelZh, {
+    addKitText(this, x, y + 64, pet.labelZh, {
       system: true,
       size: 16,
       color: '#f6e7c2',
       depth: 4,
     });
+    if (role?.roleTagZh) {
+      addKitText(this, x, y + 94, `${role.roleTagZh}  HP ${role.maxHp}`, {
+        system: true,
+        size: 14,
+        color: tagColors[role.element] || '#ffe08a',
+        depth: 4,
+      });
+    }
+    if (role?.roleDescZh) {
+      addKitText(this, x, y + 124, role.roleDescZh, {
+        system: true,
+        size: 12,
+        color: '#d7ccc8',
+        depth: 4,
+      });
+    }
     addKitText(this, x - cardW / 2 + 22, y - cardH / 2 + 22, String(index + 1), {
       font: FONT_TINY,
       size: 16,
@@ -215,6 +249,7 @@ export default class PetSelectScene extends Phaser.Scene {
   _back() {
     if (this._left) return;
     this._left = true;
+    this._keepMenuBgm = true;
     this.audio?.playUiClick();
     this.scene.start('TitleScene');
   }

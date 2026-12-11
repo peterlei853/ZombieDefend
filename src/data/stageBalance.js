@@ -62,6 +62,11 @@ const S2 = EARLY_STAGE_POOLS[2];
 const S3 = EARLY_STAGE_POOLS[3];
 const S4 = EARLY_STAGE_POOLS[4];
 const S5 = STAGE_5_ESCORTS;
+const S6 = EARLY_STAGE_POOLS[6];
+const S7 = EARLY_STAGE_POOLS[7].filter((id) => id !== 'steel-balam');
+const S8 = EARLY_STAGE_POOLS[8];
+const S9 = EARLY_STAGE_POOLS[9];
+const S10 = EARLY_STAGE_POOLS[10].filter((id) => id !== 'lava-balon' && id !== 'steel-balam');
 
 /** @type {Record<number, EarlyWave[]>} */
 export const EARLY_STAGE_WAVES = {
@@ -94,6 +99,36 @@ export const EARLY_STAGE_WAVES = {
     bossRow(2, 17, 55, 28),
     row(3, 40, 62, 3, 141, 40, 9, 31, S5),
     row(4, 63, 88, 2, 188, 42, 12, 39, S5),
+  ],
+  6: [
+    row(1, 0, 20, 13, 210, 38, 14, 34, S6),
+    row(2, 21, 42, 15, 265, 42, 16, 40, S6),
+    row(3, 43, 64, 15, 310, 44, 18, 46, S6),
+    row(4, 65, 90, 18, 360, 44, 21, 50, S6),
+  ],
+  7: [
+    row(1, 0, 18, 9, 260, 40, 16, 40, S7),
+    customBossRow(2, 19, 55, 28, 'steel-balam', 6800, 48),
+    row(3, 35, 62, 11, 330, 44, 20, 46, S7),
+    row(4, 63, 88, 12, 410, 46, 24, 50, S7),
+  ],
+  8: [
+    row(1, 0, 20, 15, 330, 42, 19, 44, S8),
+    row(2, 21, 42, 17, 410, 45, 22, 48, S8),
+    row(3, 43, 64, 18, 480, 46, 25, 50, S8),
+    row(4, 65, 90, 20, 560, 46, 28, 50, S8),
+  ],
+  9: [
+    row(1, 0, 20, 17, 420, 44, 23, 48, S9),
+    row(2, 21, 42, 19, 520, 46, 27, 50, S9),
+    row(3, 43, 64, 20, 620, 48, 31, 50, S9),
+    row(4, 65, 90, 22, 720, 48, 35, 50, S9),
+  ],
+  10: [
+    row(1, 0, 16, 12, 520, 44, 26, 50, S10),
+    customBossRow(2, 17, 42, 28, 'steel-balam', 8200, 52),
+    row(3, 34, 60, 14, 640, 46, 32, 50, S10),
+    customBossRow(4, 52, 85, 30, 'lava-balon', 11000, 58),
   ],
 };
 
@@ -152,6 +187,20 @@ function row(wave, startSec, endSec, total, hp, speed, dps, gold, skins, pin = n
  * @param {number} speed
  */
 function bossRow(wave, startSec, endSec, speed) {
+  return customBossRow(wave, startSec, endSec, speed, STAGE5_BOSS_ID, STAGE5_BOSS_HP, STAGE5_BOSS_DPS);
+}
+
+/**
+ * Custom boss wave row for Stages 5, 7, and 10.
+ * @param {number} wave
+ * @param {number} startSec
+ * @param {number} endSec
+ * @param {number} speed
+ * @param {string} skinId
+ * @param {number} hp
+ * @param {number} dps
+ */
+function customBossRow(wave, startSec, endSec, speed, skinId, hp, dps) {
   return {
     wave,
     startSec,
@@ -159,12 +208,12 @@ function bossRow(wave, startSec, endSec, speed) {
     total: 1,
     archetypes: [
       {
-        hp: STAGE5_BOSS_HP,
+        hp,
         speed,
-        dps: STAGE5_BOSS_DPS,
+        dps,
         weight: 1,
         variant: 'walker',
-        skins: [STAGE5_BOSS_ID],
+        skins: [skinId],
         gold: 50,
         boss: true,
       },

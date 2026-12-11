@@ -27,14 +27,15 @@ export const STAGE_LIBRARY_CATEGORIES = [
   'pets',
   'environment',
   'ui',
+  'pickups',
 ];
 
 /**
- * Boss sheets, pickups, and concepts stay on disk until something spawns them.
- * Young / ancient idle strips stay unloaded. Their cast strips and skill FX load.
+ * Boss sheets and concepts stay on disk until something spawns them.
+ * Young / ancient idle strips stay unloaded until Phase 4 selects them.
  * @type {string[]}
  */
-export const UNWIRED_LIBRARY_CATEGORIES = ['bosses', 'pickups', 'concepts'];
+export const UNWIRED_LIBRARY_CATEGORIES = ['bosses', 'concepts'];
 
 /** Boss sheets stay unloaded until `?enemy=` names one of these. */
 const BOSS_DEMO_IDS = new Set(['lava-balon', 'steel-balam']);
@@ -63,12 +64,6 @@ export function preloadLibrary(scene, { categories = stageLibraryCategories(), f
   const cached = readCachedIndex(scene);
   if (cached) {
     queueLibraryAssets(scene, cached, categories, filter);
-    return;
-  }
-  const index = readLibraryIndexSync();
-  if (index) {
-    rememberIndex(scene, index);
-    queueLibraryAssets(scene, index, categories, filter);
     return;
   }
   scene.load.json(LIBRARY_INDEX_KEY, INDEX_URL);
@@ -285,13 +280,6 @@ function readCachedIndex(scene) {
   return cache.get(LIBRARY_INDEX_KEY);
 }
 
-/** @param {Phaser.Scene} scene @param {object} index */
-function rememberIndex(scene, index) {
-  const cache = scene?.cache?.json;
-  if (!cache || cache.exists?.(LIBRARY_INDEX_KEY)) return;
-  cache.add(LIBRARY_INDEX_KEY, index);
-}
-
 /**
  * Register only frames the texture actually has. Drops an existing empty anim
  * so a later ready sheet can recreate it.
@@ -379,19 +367,5 @@ function holdLibraryFrame(sprite) {
     } catch (_) {
       /* texture has no still; the sprite stays as created */
     }
-  }
-}
-
-function readLibraryIndexSync() {
-  if (typeof XMLHttpRequest === 'undefined') return null;
-  try {
-    const xhr = new XMLHttpRequest();
-    xhr.open('GET', INDEX_URL, false);
-    xhr.send(null);
-    if (xhr.status && (xhr.status < 200 || xhr.status >= 300)) return null;
-    if (!xhr.responseText) return null;
-    return JSON.parse(xhr.responseText);
-  } catch (_) {
-    return null;
   }
 }

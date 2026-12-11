@@ -72,7 +72,7 @@ export class ExpOrbManager {
     const scene = this.scene;
     const node = this._makeNode(x, y);
     /** @type {ExpOrb} */
-    const orb = { node, x, y, homeY: y, amount: n, vx: 0, vy: 0 };
+    const orb = { node, x, y, homeY: y, amount: n, vx: 0, vy: 0, ageMs: 0 };
     this._orbs.push(orb);
     scene?.audio?.playExpOrbDrop?.();
     return orb;
@@ -82,17 +82,20 @@ export class ExpOrbManager {
    * @param {number} dt ms
    * @param {Array<{ id?: string, x: number, y: number, alive?: boolean, hp?: number, onField?: boolean }>|null} fieldPets
    */
-  update(dt, fieldPets) {
+  update(dt, fieldPets, hero = null) {
     const step = Number.isFinite(dt) ? dt : 0;
     this._bob += step;
     const magnetR = layoutPx(MAGNET_R);
     const pickupR = layoutPx(PICKUP_R);
-    const speed = layoutPx(720) * (step / 1000);
+    const speed = layoutPx(780) * (step / 1000);
     const pets = (Array.isArray(fieldPets) ? fieldPets : []).filter(isFieldPet);
+    const heroX = Number.isFinite(hero?.x) ? hero.x : null;
+    const heroY = Number.isFinite(hero?.y) ? hero.y : null;
     /** @type {ExpOrb[]} */
     const keep = [];
     for (const orb of this._orbs) {
       if (orb.node && orb.node.active === false) continue;
+      orb.ageMs = (orb.ageMs || 0) + step;
       const pet = nearestPet(orb, pets, magnetR);
       if (pet) {
         const dx = pet.x - orb.x;
@@ -104,6 +107,21 @@ export class ExpOrbManager {
         }
         const span = Math.max(dist, 0.001);
         const move = Math.min(speed, dist);
+        orb.x += (dx / span) * move;
+        orb.y += (dy / span) * move;
+      } else if (heroX != null && heroY != null && orb.ageMs >= 850) {
+        // When no field pets are out, magnetize cyan crystals straight to Hero as +FEVER energy!
+        const dx = heroX - orb.x;
+        const dy = heroY - layoutPx(24) - orb.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= pickupR + layoutPx(8)) {
+          this.scene?.comboHud?.addFever?.(3);
+          this.scene?.audio?.playExpOrbPickup?.();
+          destroyNode(orb.node);
+          continue;
+        }
+        const span = Math.max(dist, 0.001);
+        const move = Math.min(speed * 1.15, dist);
         orb.x += (dx / span) * move;
         orb.y += (dy / span) * move;
       } else {
@@ -132,7 +150,17 @@ export class ExpOrbManager {
   _pickup(orb, pet) {
     destroyNode(orb.node);
     orb.node = null;
-    if (pet?.id) this.evolve?.addExp?.(pet.id, orb.amount);
+    const id = pet?.id;
+    if (!id) return;
+    this.evolve?.addExp?.(id, orb.amount);
+    // Squad EXP Share: other active field pets receive 50% EXP so the whole team evolves smoothly!
+    const share = Math.max(2, Math.round(orb.amount * 0.5));
+    const allField = this.scene?.defenders?.fieldPets?.() || [];
+    for (const mate of allField) {
+      if (mate?.id && mate.id !== id) {
+        this.evolve?.addExp?.(mate.id, share);
+      }
+    }
     this.scene?.audio?.playExpOrbPickup?.();
   }
 

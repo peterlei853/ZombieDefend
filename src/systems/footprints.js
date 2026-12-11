@@ -50,6 +50,9 @@ export const FEET_HEIGHT_RATIO = 0.2;
 /** Cell (or display, if the cell is unknown) under this box cannot march while hurt. */
 export const HURT_LOCK_CELL = 100;
 
+/** Monsters 128px or larger are unstoppable: no hurt flinch, slow, or knockback retreat. */
+export const GIANT_UNSTOPPABLE_PX = 128;
+
 /**
  * @param {number} displayWidth
  * @param {number} [ratio]
@@ -74,14 +77,36 @@ export function monsterCellSize(monster) {
   // leave the ×0.5 march, which still creeps during the flash.
   if (monster?.skin?.ruleAnims) return { w: 84, h: 84 };
   if (monster?.skin?.id === 'brute') return { w: 96, h: 96 };
+  const sw = Number(monster?.skin?.frameWidth || 0);
+  const sh = Number(monster?.skin?.frameHeight || 0);
+  if (sw > 0 && sh > 0) return { w: sw, h: sh };
   const frame = monster?.body?.frame;
   const fw = Number(frame?.realWidth || frame?.width);
   const fh = Number(frame?.realHeight || frame?.height);
-  if (fw > 0 && fh > 0 && fw < 200 && fh < 200) return { w: fw, h: fh };
+  if (fw > 0 && fh > 0 && fw < 400 && fh < 400) return { w: fw, h: fh };
   const dw = Math.abs(Number(monster?.body?.displayWidth) || 0);
   const dh = Math.abs(Number(monster?.body?.displayHeight) || 0);
   if (dw > 0 && dh > 0) return { w: dw, h: dh };
   return null;
+}
+
+/**
+ * True when this monster is larger than 128px (authored frame OR on-screen display box)
+ * or marked noHurtKnockback. Unstoppable giants never flinch, slow, or retreat when hit.
+ * @param {Parameters<typeof monsterCellSize>[0]} monster
+ */
+export function isGiantUnstoppable(monster) {
+  if (!monster) return false;
+  if (monster.skin?.noHurtKnockback === true) return true;
+  const sw = Number(monster.skin?.frameWidth || 0);
+  const sh = Number(monster.skin?.frameHeight || 0);
+  if (sw >= GIANT_UNSTOPPABLE_PX || sh >= GIANT_UNSTOPPABLE_PX) return true;
+  const cell = monsterCellSize(monster);
+  if (cell && (cell.w >= GIANT_UNSTOPPABLE_PX || cell.h >= GIANT_UNSTOPPABLE_PX)) return true;
+  const dw = Math.abs(Number(monster.body?.displayWidth) || 0);
+  const dh = Math.abs(Number(monster.body?.displayHeight) || 0);
+  if (dw >= GIANT_UNSTOPPABLE_PX || dh >= GIANT_UNSTOPPABLE_PX) return true;
+  return false;
 }
 
 /**

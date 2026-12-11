@@ -117,7 +117,8 @@ class NarrationToast {
     }
     this._currentId = item.id;
     const style = item.style || this.style;
-    const y = item.y ?? this.y;
+    const bossShowing = style === 'slim' && item.y == null && !!this.scene?.comboHud?.bossVisible;
+    const y = item.y ?? (bossShowing ? 148 : this.y);
     const depth = item.depth ?? this.depth;
     this._banner = style === 'banner' ? this._presentBanner(item, y, depth) : this._presentSlim(item, y, depth);
     const life = NARRATION_HOLD_MS + NARRATION_FADE_MS;

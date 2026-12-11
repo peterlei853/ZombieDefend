@@ -53,8 +53,19 @@ import {
   slingSheetFallback,
 } from '../assets/slingMounts.js';
 import { slingBodyHitKey, zombieHitFxKey } from '../assets/zombieSprites.js';
+import { PIXELLAB_KEYS } from '../assets/pixellabImported.js';
 import { pixelBodyFromSprite, spriteSweepContact } from './pixelTouch.js';
-import { upgradedDamage } from '../data/shopList.js';
+import { isGiantUnstoppable } from './footprints.js';
+import { shakeCamera } from './ComboFeverHud.js';
+import { beginHitlag } from './combatJuice.js';
+import {
+  HERO_BASE_ATTACK,
+  WEAPON_ATK_PCT,
+  heroAttackMult,
+  heroAttackSpeedMult,
+  heroCritBonus,
+  upgradedDamage,
+} from '../data/shopList.js';
 
 /**
  * Sling impact and profession overlays sort with the feet sprite, then sit
@@ -219,11 +230,27 @@ export class WeaponSystem {
   }
 
   /**
+   * Compute weapon damage as a percentage of Hero Attack Power (upgraded via
+   * Shop `heroAtk`), preserving charge/AoE multipliers and legacy weapon ranks.
    * @param {string} id
    * @param {number} base
    */
   _scaledDamage(id, base) {
-    return upgradedDamage(base, this._upgrades?.[id] || 0);
+    const n = Number(base);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const trait = WEAPON_TRAITS[id];
+    const pct = WEAPON_ATK_PCT[id] ?? 1.0;
+    // Express weapon hit as a % of Hero Attack Power, scaling relative to the weapon's nominal base
+    const nominal = trait?.damage || trait?.burn || HERO_BASE_ATTACK;
+    const ratio = nominal > 0 ? n / nominal : 1;
+    const heroBaseHit = HERO_BASE_ATTACK * pct * ratio * heroAttackMult(this._upgrades);
+    const legacyLv = this._upgrades?.[id] || 0;
+    return legacyLv > 0 ? upgradedDamage(n, legacyLv) : Math.max(1, Math.round(heroBaseHit));
+  }
+
+  /** Shop attack-speed multiplier (`heroAspeed`). Speeds up both auto-fire and charge. */
+  _heroAspeedMult() {
+    return heroAttackSpeedMult(this._upgrades);
   }
 
   /** @returns {string[]} */
@@ -786,6 +813,46 @@ export class WeaponSystem {
       return firedEarly;
     }
     if (opts.fenceOnly) return this._updateFenceFire(dt, zombies, bullets, opts);
+    // Phase 3 Dual Loadout: Water Cannon is manual charge (handled above),
+    // while the equipped support sub-weapon auto-fires at living threats!
+    if (opts.dualMode && opts.subWeaponId && this._ownedIds.includes(opts.subWeaponId)) {
+      const subId = opts.subWeaponId;
+      const trait = WEAPON_TRAITS[subId];
+      const muzzle = muzzles.get(subId);
+      const hasTarget = Array.isArray(zombies) && zombies.some((z) => z?.alive && z.body);
+      let fired = firedEarly;
+      if (trait && muzzle && hasTarget) {
+        if (trait.continuous) {
+          const maxFlameX = GAME_WIDTH * FLAME_RANGE_MAX;
+          const inFlameRange = zombies.some(
+            (z) => z?.alive && z.body && Math.abs(muzzle.x - z.x) <= maxFlameX
+          );
+          this._syncFlame(inFlameRange, inFlameRange ? muzzle : null, dt, zombies);
+        } else {
+          this._syncFlame(false, null, dt, zombies);
+          this._cooldowns[subId] = (this._cooldowns[subId] || 0) - dt;
+          if (this._cooldowns[subId] <= 0) {
+            const feverRate = this.scene?.comboHud?.feverActive ? 1.45 : 1;
+            const rateMul =
+              this._heroAspeedMult() *
+              (this.scene?.perkMods?.subFireRateMult || 1) *
+              ((this.scene?.hyperBuffMs || 0) > 0 ? 1.5 : 1) *
+              feverRate;
+            this._cooldowns[subId] = Math.max(90, Math.round(((trait.fireMs || 500) * 1.15) / rateMul));
+            const speed = BULLET_SPEED * LAYOUT_SCALE * (trait.speed || 1);
+            const { vx, vy } = this._coneFlight(muzzle.x, muzzle.y, zombies, speed);
+            this._spawnFrontBullet(bullets, muzzle.x, muzzle.y, vx, vy, trait, {
+              split: trait.id === 'bubble',
+              tier: trait.tier || null,
+            });
+            fired = fired || subId;
+          }
+        }
+      } else {
+        this._syncFlame(false, null, dt, zombies);
+      }
+      return fired;
+    }
     if (opts.manualFire && opts.triggerHeld !== true) {
       this._wasFrontFire = false;
       this._syncFlame(false, null, dt, zombies);
@@ -985,8 +1052,19 @@ export class WeaponSystem {
       ignoreId: extra.ignoreId ?? null,
       armTravel: extra.armTravel ?? 0,
     };
-    const libraryGfx = this._spawnLibraryProjectile(x, y, vx, vy, meta);
-    let gfx = libraryGfx?.sprite;
+    let libraryGfx = null;
+    let gfx = null;
+    if (trait.id === 'lightning' && this.scene?.textures?.exists?.(PIXELLAB_KEYS.projPlasma) && this.scene?.add?.image) {
+      gfx = this.scene.add.image(x, y, PIXELLAB_KEYS.projPlasma);
+      const sz = layoutPx(28);
+      gfx.setDisplaySize?.(sz, sz);
+      gfx.setDepth?.(depthFromY(y, 3));
+      gfx.setRotation?.(Math.atan2(vy, vx));
+      libraryGfx = { sprite: gfx, rotate: true, facing: 'east' };
+    } else {
+      libraryGfx = this._spawnLibraryProjectile(x, y, vx, vy, meta);
+      gfx = libraryGfx?.sprite;
+    }
     if (!gfx && this.scene?.add?.rectangle) {
       const size = meta.size;
       gfx = this.scene.add.rectangle(x, y, size, size, trait.tint || 0xffffff);
@@ -1039,17 +1117,26 @@ export class WeaponSystem {
       this._queueSlingImpact(zombie, bullet);
       return { gold: 0, kills: 0 };
     }
+    const wasBurning = trait?.id === 'bubble' && typeof zombie.isBurning === 'function' && zombie.isBurning();
+    const wasWet = trait?.id === 'lightning' && typeof zombie.isWet === 'function' && zombie.isWet();
     const gain = this._hurtZombie(zombie, bullet.damage, bullet, {
       impact: true,
       knock: true,
     });
-    if (trait?.id === 'bubble' && bullet.split) {
-      if ((bullet.tier || 'l') === 'l') this.scene?.audio?.playPriorityAoeExplode?.('bubble');
-      else this.scene?.audio?.playPriorityAoe?.('bubble');
-      this._splitBubble(zombie, bullet);
+    if (trait?.id === 'bubble') {
+      if (wasBurning) {
+        const steam = this._triggerSteamBlast(zombie);
+        gain.gold += steam.gold;
+        gain.kills += steam.kills;
+      }
+      if (bullet.split) {
+        if ((bullet.tier || 'l') === 'l') this.scene?.audio?.playPriorityAoeExplode?.('bubble');
+        else this.scene?.audio?.playPriorityAoe?.('bubble');
+        this._splitBubble(zombie, bullet);
+      }
     }
     if (trait?.id === 'lightning') {
-      const chain = this._chainLightning(zombie);
+      const chain = this._chainLightning(zombie, wasWet);
       gain.gold += chain.gold;
       gain.kills += chain.kills;
     }
@@ -1074,13 +1161,25 @@ export class WeaponSystem {
     let dealt = dmg;
     let crit = bullet?.crit === true;
     if (this.scene?.playerCombat) {
+      const mods = this.scene?.perkMods;
+      const feverCrit = this.scene?.comboHud?.feverActive ? 1 : 0;
+      const shopCrit = heroCritBonus(this._upgrades);
+      const combat = feverCrit || shopCrit > 0 || (mods && (mods.critBonus > 0 || mods.critDmgBonus > 0))
+        ? {
+            ...this.scene.playerCombat,
+            critChance: feverCrit
+              ? 1
+              : Math.min(0.85, (this.scene.playerCombat.critChance || 0) + shopCrit + (mods?.critBonus || 0)),
+            critMultiplier: (this.scene.playerCombat.critMultiplier || 1.5) + (mods?.critDmgBonus || 0) + (shopCrit > 0 ? 0.2 : 0),
+          }
+        : this.scene.playerCombat;
       const rolled = applyPlayerCrit(
         dmg,
         this.scene._playerCritRng || Math.random,
-        this.scene.playerCombat
+        combat
       );
       dealt = rolled.amount;
-      crit = rolled.crit;
+      crit = crit || rolled.crit;
     }
     if (opts.knock && bullet?.knockbackBodies > 0) {
       const body = (zombie.displayHalf || 0) * 2;
@@ -1128,6 +1227,7 @@ export class WeaponSystem {
     }
     // PIXELLAB_HOOK: L1 enemy hit is sfx-hit-l1. Lightning VFX stays.
     this.scene?.audio?.playWaterHitL1?.();
+    if (typeof primary.applyWet === 'function') primary.applyWet(3200);
     const gain = this._hurtZombie(
       primary,
       bullet.damage,
@@ -1140,6 +1240,24 @@ export class WeaponSystem {
     );
     this._pending.gold += gain.gold;
     this._pending.kills += gain.kills;
+    // Perk: Split Stream — L1 water hit splits into 2 diagonal mini water droplets
+    if (this.scene?.perkMods?.splitWater && !bullet?.isSplitDrop && Array.isArray(this._liveBullets)) {
+      const dropSpeed = BULLET_SPEED * LAYOUT_SCALE * (WEAPON_TRAITS.water.speed || 0.5) * 1.1;
+      const dropDmg = Math.max(4, Math.round((bullet.damage || 12) * 0.55));
+      for (const deg of [-28, 28]) {
+        const rad = Math.PI + (deg * Math.PI) / 180;
+        const spawned = this._spawnFrontBullet(
+          this._liveBullets,
+          primary.x - layoutPx(14),
+          primary.y,
+          Math.cos(rad) * dropSpeed,
+          Math.sin(rad) * dropSpeed,
+          WEAPON_TRAITS.water,
+          { damage: dropDmg, hitSize: 10, ignoreId: primary.id, armTravel: layoutPx(24) }
+        );
+        if (spawned) spawned.isSplitDrop = true;
+      }
+    }
   }
 
   /**
@@ -1208,18 +1326,63 @@ export class WeaponSystem {
         tier = waterChargeTier(this._charge.ms);
         this._spawnWaterShot(bullets, spawn, zombies, trait, tier);
         fired = true;
+        // Co-op #4: Releasing a full L3 wave triggers a synchronized crit slash from active pets!
+        if (tier >= 3) {
+          shakeCamera(this.scene, 140, 0.008);
+          this.scene?.comboHud?.addFever?.(14);
+          this.scene?.defenders?.petCombat?.triggerSyncSlash?.(zombies);
+        }
       }
       this._clearWaterCharge();
-      if (fired) this.scene?.audio?.playWaterRelease?.(tier);
-      else this.scene?.audio?.stopWaterChargeLoop?.();
+      if (fired) {
+        this.scene?.audio?.playWaterRelease?.(tier);
+        if (tier >= 2 && slot) {
+          const sx = slot.muzzleX;
+          const sy = slot.muzzleY;
+          shakeCamera(this.scene, tier >= 3 ? 220 : 120, tier >= 3 ? 0.014 : 0.008);
+          if (tier >= 3) beginHitlag(this.scene);
+          if (this.scene?.add?.circle && this.scene?.tweens?.add) {
+            const burst = this.scene.add.circle(
+              sx,
+              sy,
+              layoutPx(tier >= 3 ? 24 : 14),
+              tier >= 3 ? 0xff4081 : 0x4fc3f7,
+              0.45
+            );
+            burst.setStrokeStyle?.(3, tier >= 3 ? 0xffe082 : 0xe0f7fa, 0.95);
+            burst.setDepth?.(depthFromY(sy, 14));
+            this.scene.tweens.add({
+              targets: burst,
+              scale: tier >= 3 ? 3.8 : 2.6,
+              alpha: 0,
+              duration: tier >= 3 ? 340 : 240,
+              ease: 'Cubic.easeOut',
+              onComplete: () => {
+                if (burst.active) burst.destroy();
+              },
+            });
+          }
+        }
+      } else {
+        this.scene?.audio?.stopWaterChargeLoop?.();
+      }
       return fired;
     };
     if (held) {
       if (!this._charge) this._charge = { ms: 0, up: 0, ready: true };
       this._charge.ready = true;
       this._charge.up = 0;
-      this._charge.ms += step;
+      const feverCharge = this.scene?.comboHud?.feverActive ? 2.0 : 1;
+      // Snappier base charge feel (+35% faster base charge -> L2 ~1.3s, L3 ~2.9s)
+      const chargeMul =
+        1.35 *
+        this._heroAspeedMult() *
+        (this.scene?.perkMods?.chargeSpeedMult || 1) *
+        ((this.scene?.hyperBuffMs || 0) > 0 ? 1.85 : 1) *
+        feverCharge;
+      this._charge.ms += step * chargeMul;
       showAura(this._charge.ms);
+      this._syncHeroChargeRing(slot, this._charge.ms);
       return false;
     }
     if (!this._charge && pulsed) {
@@ -1274,11 +1437,51 @@ export class WeaponSystem {
     this._aura.setDepth(depthFromY(slot.muzzleY, 6));
   }
 
+  /**
+   * Draw a crisp glowing charge progress ring right at the Hero's Water Cannon
+   * muzzle so keyboard Spacebar players see L1 -> L2 -> L3 MAX right on character!
+   * @param {{ muzzleX: number, muzzleY: number }|null} slot
+   * @param {number} ms
+   */
+  _syncHeroChargeRing(slot, ms) {
+    if (!slot || !this.scene?.add?.graphics) return;
+    if (!this._heroChargeRing || !this._heroChargeRing.active) {
+      this._heroChargeRing = this.scene.add.graphics();
+    }
+    const g = this._heroChargeRing;
+    const ratio = Math.min(1, Math.max(0, ms / 4000));
+    const tier = waterChargeTier(ms);
+    const color = tier >= 3 ? 0xff4081 : tier >= 2 ? 0xffd54f : 0x4fc3f7;
+    const r = layoutPx(tier >= 3 ? 22 : tier >= 2 ? 18 : 14);
+    g.clear();
+    g.setDepth(depthFromY(slot.muzzleY, 18));
+    g.lineStyle(3, 0x0b1018, 0.7);
+    g.strokeCircle(slot.muzzleX, slot.muzzleY, r);
+    g.lineStyle(3.5, color, 0.95);
+    g.beginPath();
+    g.arc(slot.muzzleX, slot.muzzleY, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio, false);
+    g.strokePath();
+  }
+
   _clearWaterCharge() {
     this._charge = null;
     this._chargeMuzzle = null;
     this._safeDestroyGraphics(this._aura);
     this._aura = null;
+    this._safeDestroyGraphics(this._heroChargeRing);
+    this._heroChargeRing = null;
+  }
+
+  /**
+   * Live Water Cannon charge readout for the Stage HUD.
+   * @returns {{ active: boolean, ms: number, tier: number, ratio: number }}
+   */
+  getWaterChargeInfo() {
+    if (!this._charge) return { active: false, ms: 0, tier: 1, ratio: 0 };
+    const ms = Math.max(0, Number(this._charge.ms) || 0);
+    const tier = waterChargeTier(ms);
+    const ratio = Math.max(0, Math.min(1, ms / 4000));
+    return { active: true, ms, tier, ratio };
   }
 
   /**
@@ -1461,9 +1664,11 @@ export class WeaponSystem {
     });
     this.scene?.audio?.playWaterWhiteX?.();
     if (nudgeEast) this._nudgeRetreat(zombie, WATER_L3_NUDGE_PX);
+    if (typeof zombie.applyWet === 'function') zombie.applyWet(3200);
+    const tickDmg = this._scaledDamage('water', WATER_AOE_TICK_DMG);
     const gain = this._hurtZombie(
       zombie,
-      WATER_AOE_TICK_DMG,
+      tickDmg,
       { weaponId: 'water', charge: Number(charge) || 0 },
       { impact: false, knock: false },
     );
@@ -1495,11 +1700,16 @@ export class WeaponSystem {
    * @param {number} px
    */
   _nudgeRetreat(zombie, px) {
-    if (!zombie?.alive || !zombie.body) return;
+    if (!zombie?.alive || !zombie.body || zombie.kind === 'prop') return;
+    if (isGiantUnstoppable(zombie)) return;
     const amount = Number(px);
     if (!(amount > 0) || !Number.isFinite(amount)) return;
-    zombie.body.x -= amount;
-    zombie._lastX = zombie.body.x;
+    if (typeof zombie.beginPetSlide === 'function') {
+      zombie.beginPetSlide(amount, 95);
+    } else {
+      zombie.body.x -= amount;
+      zombie._lastX = zombie.body.x;
+    }
   }
 
   /** L2 explosions are not parented to the bullet, so retire is a no-op. */
@@ -1616,12 +1826,26 @@ export class WeaponSystem {
     const exists = (key) => !!this.scene?.textures?.exists?.(key);
     this._spawnImpactKey(slingImpactKey(exists), px, hy, primary);
     this.scene?.audio?.playPriorityHit?.('sling');
+    // Combo: Frost (Frozen) + Sling => SHATTER! 2.0x heavy crit + extra knockback
+    const shatter = typeof primary.isFrozen === 'function' && primary.isFrozen();
+    let dmg = bullet.damage;
+    let kb = bullet.knockbackBodies || trait.knockbackBodies || 0;
+    if (shatter) {
+      const comboMul = this.scene?.perkMods?.comboDmgMult || 1;
+      dmg = Math.round(dmg * 2 * comboMul);
+      kb = Math.round(kb * 1.5);
+      primary._rootMs = 0;
+      this._spawnImpactKey(WEAPON_TRAITS.frost.impact, px, hy, primary);
+      this.scene?.audio?.playPriorityAoeExplode?.('frost');
+      showDamageText(this.scene, px, (primary.visualTop ?? hy) - layoutPx(18), 'SHATTER!', '#b2ebf2');
+    }
     this._slingBeats.push({
       life: this._slingBeatMs(),
       zombie: primary,
-      damage: bullet.damage,
-      knockbackBodies: bullet.knockbackBodies || trait.knockbackBodies || 0,
+      damage: dmg,
+      knockbackBodies: kb,
       streak: trait.streak || null,
+      crit: shatter,
     });
   }
 
@@ -1686,6 +1910,7 @@ export class WeaponSystem {
             weaponId: 'sling',
             impact: WEAPON_TRAITS.sling.impact,
             knockbackBodies: beat.knockbackBodies,
+            crit: !!beat.crit,
           },
           { impact: false, knock: true }
         );
@@ -1735,17 +1960,74 @@ export class WeaponSystem {
   }
 
   /**
-   * Primary hit plus two jumps (chain count 3).
-   * @param {import('../entities/Zombie.js').Zombie} primary
+   * Combo: Flame (Burning) + Bubble => STEAM! AoE burst around the target.
+   * @param {import('../entities/Zombie.js').Zombie} center
    */
-  _chainLightning(primary) {
+  _triggerSteamBlast(center) {
+    const cx = center.x;
+    const cy = Number.isFinite(center.bodyCenterY) ? center.bodyCenterY : center.y;
+    const radius = layoutPx(110);
+    const comboMul = this.scene?.perkMods?.comboDmgMult || 1;
+    const dmg = Math.round(this._scaledDamage('bubble', 18) * comboMul);
+    this.scene?.audio?.playPriorityAoeExplode?.('bubble');
+    this._spawnImpactKey(WEAPON_TRAITS.bubble.impact, cx, cy, center);
+    showDamageText(this.scene, cx, (center.visualTop ?? cy) - layoutPx(18), 'STEAM!', '#80deea');
+    if (this.scene?.add?.circle && this.scene?.tweens?.add) {
+      const ring = this.scene.add.circle(cx, cy, layoutPx(18), 0xe0f7fa, 0.35);
+      ring.setStrokeStyle?.(3, 0x80deea, 0.9);
+      ring.setDepth?.(depthFromY(center.y, 8));
+      this.scene.tweens.add({
+        targets: ring,
+        scaleX: radius / layoutPx(18),
+        scaleY: radius / layoutPx(18),
+        alpha: 0,
+        duration: 240,
+        ease: 'Quad.easeOut',
+        onComplete: () => this._safeDestroyGraphics(ring),
+      });
+    }
+    let gold = 0;
+    let kills = 0;
+    for (const z of this._liveZombies || []) {
+      if (!z?.alive || !z.body) continue;
+      const d = Math.hypot(z.x - cx, (z.bodyCenterY ?? z.y) - cy);
+      if (d > radius) continue;
+      const gain = this._hurtZombie(
+        z,
+        dmg,
+        { weaponId: 'bubble', impact: WEAPON_TRAITS.bubble.impact },
+        { impact: false, knock: false }
+      );
+      gold += gain.gold;
+      kills += gain.kills;
+    }
+    return { gold, kills };
+  }
+
+  /**
+   * Primary hit plus chain jumps. Combo: Water (Wet) + Lightning => SHOCK!
+   * (+2 jumps, +25% chain damage, brief stun).
+   * @param {import('../entities/Zombie.js').Zombie} primary
+   * @param {boolean} [shock]
+   */
+  _chainLightning(primary, shock = false) {
     const trait = WEAPON_TRAITS.lightning;
     const range = layoutPx(trait.chainRange || 150);
     let from = primary;
     let gold = 0;
     let kills = 0;
     const used = new Set([primary.id]);
-    const jumps = trait.chainJumps || 0;
+    const jumps = (trait.chainJumps || 0) + (shock ? 2 : 0);
+    if (shock) {
+      if (typeof primary.applyRoot === 'function') primary.applyRoot(450);
+      showDamageText(
+        this.scene,
+        primary.x,
+        (primary.visualTop ?? primary.y) - layoutPx(18),
+        'SHOCK!',
+        '#ffee58'
+      );
+    }
     let jumped = 0;
     for (let i = 0; i < jumps; i++) {
       let best = null;
@@ -1769,7 +2051,13 @@ export class WeaponSystem {
         best.x,
         best.bodyCenterY || best.y
       );
-      const dmg = this._scaledDamage('lightning', trait.chainDamage?.[i] ?? trait.damage);
+      const baseChain = trait.chainDamage?.[i] ?? trait.chainDamage?.[trait.chainDamage.length - 1] ?? trait.damage;
+      let dmg = this._scaledDamage('lightning', baseChain);
+      if (shock) {
+        const comboMul = this.scene?.perkMods?.comboDmgMult || 1;
+        dmg = Math.round(dmg * 1.25 * comboMul);
+        if (typeof best.applyRoot === 'function') best.applyRoot(450);
+      }
       const gain = this._hurtZombie(
         best,
         dmg,

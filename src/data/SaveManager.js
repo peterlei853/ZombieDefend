@@ -52,6 +52,13 @@ function emptyProfile() {
     stage: 1,
     gold: 0,
     shopItems: [],
+    ownedWeapons: [],
+    ownedPets: [],
+    upgrades: {},
+    perks: [],
+    achievements: [],
+    bestEndlessSec: 0,
+    bestCombo: 0,
     selectedPetId: null,
     updatedAt: 0,
   };
@@ -68,10 +75,35 @@ function normalizeProfile(raw) {
   const stage = Number(row.stage);
   if (Number.isFinite(stage) && stage >= 1) base.stage = Math.floor(stage);
   const gold = Number(row.gold);
-  if (Number.isFinite(gold) && gold >= 0) base.gold = gold;
+  if (Number.isFinite(gold) && gold >= 0) base.gold = Math.floor(gold);
   if (Array.isArray(row.shopItems)) {
     base.shopItems = row.shopItems.filter((item) => typeof item === 'string');
   }
+  if (Array.isArray(row.ownedWeapons)) {
+    base.ownedWeapons = row.ownedWeapons.filter((item) => typeof item === 'string');
+  }
+  if (Array.isArray(row.ownedPets)) {
+    base.ownedPets = [...new Set(row.ownedPets.filter((item) => typeof item === 'string'))];
+  }
+  if (row.upgrades && typeof row.upgrades === 'object' && !Array.isArray(row.upgrades)) {
+    /** @type {Record<string, number>} */
+    const clean = {};
+    for (const [k, v] of Object.entries(row.upgrades)) {
+      const lv = Math.floor(Number(v));
+      if (typeof k === 'string' && k && Number.isFinite(lv) && lv > 0) clean[k] = lv;
+    }
+    base.upgrades = clean;
+  }
+  if (Array.isArray(row.perks)) {
+    base.perks = row.perks.filter((item) => typeof item === 'string');
+  }
+  if (Array.isArray(row.achievements)) {
+    base.achievements = [...new Set(row.achievements.filter((item) => typeof item === 'string'))];
+  }
+  const bestSec = Number(row.bestEndlessSec);
+  if (Number.isFinite(bestSec) && bestSec >= 0) base.bestEndlessSec = Math.floor(bestSec);
+  const bestCombo = Number(row.bestCombo);
+  if (Number.isFinite(bestCombo) && bestCombo >= 0) base.bestCombo = Math.floor(bestCombo);
   base.selectedPetId = isOpeningPetId(row.selectedPetId) ? row.selectedPetId : null;
   const updated = Number(row.updatedAt);
   if (Number.isFinite(updated)) base.updatedAt = updated;
@@ -192,12 +224,157 @@ export class SaveManager {
   }
 
   /**
-   * Read-only. Pet select does not spend or grant gold.
+   * Current persisted gold purse.
    * @returns {number}
    */
   getGold() {
     const gold = this._profile()?.gold;
     return Number.isFinite(gold) ? gold : 0;
+  }
+
+  /** @returns {number} */
+  getStage() {
+    const stage = this._profile()?.stage;
+    return Number.isFinite(stage) && stage >= 1 ? Math.floor(stage) : 1;
+  }
+
+  /** @returns {string[]} */
+  getOwnedWeapons() {
+    const list = this._profile()?.ownedWeapons;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** @returns {string[]} */
+  getOwnedPets() {
+    const list = this._profile()?.ownedPets;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** @returns {Record<string, number>} */
+  getUpgrades() {
+    const map = this._profile()?.upgrades;
+    return map && typeof map === 'object' ? { ...map } : {};
+  }
+
+  /** @returns {string[]} */
+  getShopItems() {
+    const list = this._profile()?.shopItems;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** @returns {string[]} */
+  getPerks() {
+    const list = this._profile()?.perks;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** @returns {string[]} */
+  getAchievements() {
+    const list = this._profile()?.achievements;
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** Unlock a permanent achievement once. Returns true if newly unlocked. */
+  unlockAchievement(id) {
+    if (!id || typeof id !== 'string') return false;
+    if (!this._userId) this.bind('playtest-user');
+    const doc = this._read();
+    const profile = doc.profiles[this._userId] || emptyProfile();
+    if (!Array.isArray(profile.achievements)) profile.achievements = [];
+    if (profile.achievements.includes(id)) return false;
+    profile.achievements.push(id);
+    profile.updatedAt = Date.now();
+    doc.profiles[this._userId] = profile;
+    doc.activeUserId = this._userId;
+    this._write(doc);
+    return true;
+  }
+
+  /** Record best Endless survival time & best combo. */
+  recordArcadeStats({ endlessSec = 0, maxCombo = 0 } = {}) {
+    if (!this._userId) this.bind('playtest-user');
+    const doc = this._read();
+    const profile = doc.profiles[this._userId] || emptyProfile();
+    if (endlessSec > (profile.bestEndlessSec || 0)) profile.bestEndlessSec = Math.floor(endlessSec);
+    if (maxCombo > (profile.bestCombo || 0)) profile.bestCombo = Math.floor(maxCombo);
+    profile.updatedAt = Date.now();
+    doc.profiles[this._userId] = profile;
+    doc.activeUserId = this._userId;
+    this._write(doc);
+    return { bestEndlessSec: profile.bestEndlessSec || 0, bestCombo: profile.bestCombo || 0 };
+  }
+
+  getArcadeStats() {
+    const p = this._profile();
+    return {
+      bestEndlessSec: p?.bestEndlessSec || 0,
+      bestCombo: p?.bestCombo || 0,
+    };
+  }
+
+  /**
+   * Persist run progress (gold, highest/next stage, owned weapons, upgrade ranks, purchases).
+   * @param {{ stage?: number, gold?: number, ownedWeapons?: string[], upgrades?: Record<string, number>, shopItems?: string[] }} patch
+   */
+  saveRunProgress(patch = {}) {
+    if (!this._userId) this.bind('playtest-user');
+    const doc = this._read();
+    const id = this._userId;
+    const profile = doc.profiles[id] || emptyProfile();
+    if (Number.isFinite(patch.stage) && patch.stage >= 1) {
+      profile.stage = Math.max(profile.stage || 1, Math.floor(patch.stage));
+    }
+    if (Number.isFinite(patch.gold) && patch.gold >= 0) {
+      profile.gold = Math.floor(patch.gold);
+    }
+    if (Array.isArray(patch.ownedWeapons)) {
+      profile.ownedWeapons = patch.ownedWeapons.filter((item) => typeof item === 'string');
+    }
+    if (Array.isArray(patch.ownedPets)) {
+      profile.ownedPets = [...new Set(patch.ownedPets.filter((item) => typeof item === 'string'))];
+    }
+    if (patch.upgrades && typeof patch.upgrades === 'object') {
+      /** @type {Record<string, number>} */
+      const clean = {};
+      for (const [k, v] of Object.entries(patch.upgrades)) {
+        const lv = Math.floor(Number(v));
+        if (typeof k === 'string' && k && Number.isFinite(lv) && lv > 0) clean[k] = lv;
+      }
+      profile.upgrades = clean;
+    }
+    if (Array.isArray(patch.shopItems)) {
+      profile.shopItems = patch.shopItems.filter((item) => typeof item === 'string');
+    }
+    if (Array.isArray(patch.perks)) {
+      profile.perks = patch.perks.filter((item) => typeof item === 'string');
+    }
+    profile.updatedAt = Date.now();
+    doc.profiles[id] = profile;
+    doc.activeUserId = id;
+    this._write(doc);
+    return profile;
+  }
+
+  /**
+   * Reset gold, stage, owned weapons, and weapon upgrades for a fresh run,
+   * while keeping the player's chosen opening pet.
+   */
+  resetRunProgress() {
+    if (!this._userId) this.bind('playtest-user');
+    const doc = this._read();
+    const id = this._userId;
+    const current = doc.profiles[id] || emptyProfile();
+    const fresh = emptyProfile();
+    fresh.characterId = current.characterId || 'default';
+    fresh.selectedPetId = current.selectedPetId ?? null;
+    fresh.achievements = Array.isArray(current.achievements) ? current.achievements.slice() : [];
+    fresh.bestEndlessSec = current.bestEndlessSec || 0;
+    fresh.bestCombo = current.bestCombo || 0;
+    fresh.updatedAt = Date.now();
+    doc.profiles[id] = fresh;
+    doc.activeUserId = id;
+    this._write(doc);
+    return fresh;
   }
 
   _profile() {

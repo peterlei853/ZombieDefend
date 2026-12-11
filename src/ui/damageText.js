@@ -184,6 +184,7 @@ export function showDamageText(scene, x, y, damage, color, coalesceKey = null) {
   const incoming = roundedDamage(damage);
   if (!scene || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   if (incoming <= 0) return null;
+  const safeY = Math.max(76, y);
 
   const tint = color || '#ffffff';
   const shown = damageReadoutAmount(incoming);
@@ -202,13 +203,13 @@ export function showDamageText(scene, x, y, damage, color, coalesceKey = null) {
       return existing.text;
     }
 
-    const text = createLabel(scene, x, y, shown, tint);
+    const text = createLabel(scene, x, safeY, shown, tint);
     /** @type {ReadoutEntry} */
     const entry = {
       text,
       total: incoming,
       openedAt: now,
-      anchorY: y,
+      anchorY: safeY,
       gen: 0,
       tween: null,
     };
@@ -216,18 +217,18 @@ export function showDamageText(scene, x, y, damage, color, coalesceKey = null) {
     text.once?.('destroy', () => {
       if (bucket.get(key) === entry) bucket.delete(key);
     });
-    playFloat(scene, text, y, entry);
+    playFloat(scene, text, safeY, entry);
     scene.audio?.playUiDmg?.();
     return text;
   }
 
-  const text = createLabel(scene, x, y, shown, tint);
+  const text = createLabel(scene, x, safeY, shown, tint);
   scene.audio?.playUiDmg?.();
-  playFloat(scene, text, y, {
+  playFloat(scene, text, safeY, {
     text,
     total: incoming,
     openedAt: 0,
-    anchorY: y,
+    anchorY: safeY,
     gen: 0,
     tween: null,
   });
@@ -243,8 +244,9 @@ export function showDamageText(scene, x, y, damage, color, coalesceKey = null) {
  */
 export function showCritText(scene, x, y) {
   if (!scene?.add?.text || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const safeY = Math.max(78, y);
   const text = scene.add
-    .text(x, y, 'CRIT!', {
+    .text(x, safeY, 'CRIT!', {
       fontFamily: 'system-ui, sans-serif',
       fontSize: `${layoutPx(16)}px`,
       fontStyle: 'bold',
