@@ -123,8 +123,8 @@ export class WaveManager {
    * @returns {{ time: number, archetype: object, wave: number }[]}
    */
   update(deltaSec) {
-    if (this.finished) return [];
     this.elapsed += deltaSec;
+    if (this.finished) return [];
     const due = [];
     while (this.queue.length > 0 && this.queue[0].time <= this.elapsed) {
       due.push(this.queue.shift());
@@ -134,6 +134,12 @@ export class WaveManager {
       this.finished = true;
     }
     return due;
+  }
+
+  /** Stop all remaining queued spawns (e.g. when FINAL STAND starts at 90s). */
+  clearPendingSpawns() {
+    this.queue.length = 0;
+    this.finished = true;
   }
 
   getCurrentWave() {

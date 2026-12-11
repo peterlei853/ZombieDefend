@@ -69,7 +69,7 @@ import { preloadPlayerAssets, registerPlayerAnims } from '../assets/playerSprite
 import { preloadZombieAssets, registerZombieAnims } from '../assets/zombieSprites.js';
 import { createLibraryAnims, preloadLibrary, stageLibraryCategories } from '../assets/libraryAssets.js';
 import { drawCampusFill } from '../assets/campusFill.js';
-import { drawCampusBackdrop, drawExtraM2Sky, drawPixellabSky } from '../assets/stageBackdrop.js';
+import { drawCampusBackdrop, drawExtraM2Sky, drawPixellabSky, drawSchoolCampusDetails } from '../assets/stageBackdrop.js';
 import { PIXELLAB_KEYS } from '../assets/pixellabImported.js';
 import { tickHitlag } from '../systems/combatJuice.js';
 import { preloadGameAudio, SoundManager } from '../systems/SoundManager.js';
@@ -206,7 +206,7 @@ export default class StageScene extends Phaser.Scene {
     this.perkMods = computePerkModifiers(this.perks);
     this.hyperBuffMs = 0;
 
-    this.registry.set('stage', this.stage);
+    if (!this.endless) this.registry.set('stage', this.stage);
     this.registry.set('gold', this.gold);
     this.registry.set('characterId', this.characterId);
     if (passedPet || savedPet || queryPet) {
@@ -219,6 +219,9 @@ export default class StageScene extends Phaser.Scene {
     this.registry.set('perks', this.perks);
 
     this.ended = false;
+    this._paused = false;
+    this._pauseNodes = [];
+    this._stage2DeferredSpawns = [];
     /** Opening tip swallows pathing until it is dismissed or the hold ends. */
     this._tipLocksMove = false;
     this._moveSuppressUntil = 0;
@@ -329,9 +332,19 @@ export default class StageScene extends Phaser.Scene {
       boundKeys.push([this._spaceKey, onSpaceDown]);
 
       this._cycleKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
-      const onCycleDown = () => this._toggleWeapon();
+      const onCycleDown = () => {
+        if (!this._paused) this._toggleWeapon();
+      };
       this._cycleKey.on('down', onCycleDown);
       boundKeys.push([this._cycleKey, onCycleDown]);
+
+      // P0: P and Esc keys toggle Pause Menu cleanly
+      const pauseKeyP = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+      const pauseKeyEsc = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+      const onPauseToggle = () => this._togglePause();
+      pauseKeyP.on('down', onPauseToggle);
+      pauseKeyEsc.on('down', onPauseToggle);
+      boundKeys.push([pauseKeyP, onPauseToggle], [pauseKeyEsc, onPauseToggle]);
 
       // Number keys 1–6 select each weapon slot directly on the horizontal hotbar
       const numCodes = [
@@ -416,6 +429,7 @@ export default class StageScene extends Phaser.Scene {
       }
     }
     this.events.once('shutdown', () => {
+      this._setPaused(false, { silent: true });
       this.petHud?.destroy();
       this.petHud = null;
       this.weaponHotbar?.destroy();
@@ -1333,12 +1347,14 @@ export default class StageScene extends Phaser.Scene {
     }
 
     drawCampusBackdrop(this);
-    // PIXELLAB_HOOK: extra bg-m2-* sky. Campus ground layers stay.
-    // Does not replace the five cataloged M2 plates.
-    drawExtraM2Sky(this, this.stage);
-    // Curated PixelLab apocalyptic backdrops for Stages 2–5 and Endless Survival
-    if (this.endless || this.stage >= 2) {
-      const idx = this.endless ? 0 : this.stage - 2;
+    // Keep Stages 1 & 2 authentically school-themed (school gate & campus playground)!
+    if (!this.endless && this.stage <= 2) {
+      drawSchoolCampusDetails(this, this.stage);
+    } else {
+      // PIXELLAB_HOOK: extra bg-m2-* sky. Campus ground layers stay.
+      drawExtraM2Sky(this, this.stage);
+      // Curated PixelLab apocalyptic backdrops for Stages 3+ and Endless Survival
+      const idx = this.endless ? 0 : this.stage - 3;
       const res = drawPixellabSky(this, idx);
       this._pixellabSkyImg = res?.img || null;
     }
@@ -1366,6 +1382,59 @@ export default class StageScene extends Phaser.Scene {
       depth: d + 2,
       ratio: 1,
     });
+    // Clear label explaining the top-left red heart bar is School Wall HP
+    this.add
+      .text(174, 8, '❤ WALL HP 城牆血量', {
+        fontFamily: 'sans-serif',
+        fontSize: '10px',
+        color: '#ffebee',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 5);
+
+    // P0: Visible PAUSE button & quick MUTE icon button right inside top HUD bar
+    const pauseBg = this.add
+      .rectangle(886, barY, 88, 26, 0x162436, 0.94)
+      .setStrokeStyle(1.8, 0xffd54f, 0.95)
+      .setScrollFactor(0)
+      .setDepth(d + 20)
+      .setInteractive({ useHandCursor: true });
+    const pauseTxt = this.add
+      .text(886, barY, '⏸ PAUSE', {
+        fontFamily: 'sans-serif',
+        fontSize: '12px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 21);
+    pauseBg.on('pointerdown', () => this._togglePause());
+    this._pauseBtnBg = pauseBg;
+    this._pauseBtnTxt = pauseTxt;
+
+    const muteBg = this.add
+      .rectangle(1244, barY + 2, 34, 26, 0x162436, 0.92)
+      .setStrokeStyle(1.5, 0x80deea, 0.9)
+      .setScrollFactor(0)
+      .setDepth(d + 20)
+      .setInteractive({ useHandCursor: true });
+    this._hudMuteTxt = this.add
+      .text(1244, barY + 2, this.sound?.mute ? '🔇' : '🔊', {
+        fontFamily: 'sans-serif',
+        fontSize: '14px',
+        color: '#ffffff',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 21);
+    muteBg.on('pointerdown', () => this._toggleMute());
 
     // Water Cannon Charge Gauge (L1 / L2 / L3) beside Wall HP bar
     const chargeX = 338;
@@ -1425,9 +1494,10 @@ export default class StageScene extends Phaser.Scene {
       .setOrigin(0, 0.5)
       .setScrollFactor(0)
       .setDepth(d + 3);
-    this.hudStage = addKitText(this, GAME_WIDTH - 12, rowY, `v${APP_VERSION} STAGE ${this.stage}`, {
+    const stageBadgeText = this.endless ? `v${APP_VERSION} ENDLESS` : `v${APP_VERSION} STAGE ${this.stage}`;
+    this.hudStage = addKitText(this, GAME_WIDTH - 28, rowY, stageBadgeText, {
       font: FONT_TINY,
-      size: 16,
+      size: 15,
       originX: 1,
       originY: 0.5,
       depth: d + 3,
@@ -1458,8 +1528,8 @@ export default class StageScene extends Phaser.Scene {
   _reflowHud() {
     let x = 16;
     const y = 58;
-    const gap = 16;
-    const versionLeft = (this.hudStage?.x ?? GAME_WIDTH - 12) - (this.hudStage?.width ?? 0) - 12;
+    const gap = 14;
+    const versionLeft = (this.hudStage?.x ?? GAME_WIDTH - 28) - (this.hudStage?.displayWidth || this.hudStage?.width || 160) - 16;
     for (const go of this._hudRow || []) {
       if (!go?.setPosition) continue;
       go.setPosition(x, y);
@@ -1467,6 +1537,222 @@ export default class StageScene extends Phaser.Scene {
       x += w + gap;
       if (x > versionLeft) break;
     }
+  }
+
+  /** Toggle audio mute cleanly and persist to localStorage. */
+  _toggleMute() {
+    if (!this.sound) return;
+    this.sound.mute = !this.sound.mute;
+    try {
+      globalThis.window?.localStorage?.setItem('zd_audio_mute', this.sound.mute ? '1' : '0');
+    } catch (_) {}
+    this._syncAudioButtons();
+  }
+
+  /** Adjust master volume in 10% increments (0..1) and persist. */
+  _adjustVolume(delta) {
+    if (!this.sound) return;
+    const cur = Number.isFinite(this.sound.volume) ? this.sound.volume : 1;
+    const next = Math.round(Math.max(0, Math.min(1, cur + delta)) * 10) / 10;
+    this.sound.volume = next;
+    if (next > 0 && this.sound.mute) this.sound.mute = false;
+    try {
+      globalThis.window?.localStorage?.setItem('zd_audio_vol', String(next));
+      globalThis.window?.localStorage?.setItem('zd_audio_mute', this.sound.mute ? '1' : '0');
+    } catch (_) {}
+    this._syncAudioButtons();
+  }
+
+  _syncAudioButtons() {
+    const muted = !!this.sound?.mute;
+    const volPct = Math.round((Number.isFinite(this.sound?.volume) ? this.sound.volume : 1) * 100);
+    this._hudMuteTxt?.setText?.(muted ? '🔇' : '🔊');
+    this._pauseMuteTxt?.setText?.(muted ? '🔇 MUTED（已靜音）' : '🔊 SOUND ON（音效開啟）');
+    this._pauseVolTxt?.setText?.(`音量 VOLUME：${volPct}%`);
+  }
+
+  _togglePause() {
+    if (this.ended) return;
+    this._setPaused(!this._paused);
+  }
+
+  /**
+   * Freeze or resume ALL gameplay systems (enemies, timer, spawns, wall damage, tweens, anims).
+   * @param {boolean} flag
+   * @param {{ silent?: boolean }} [opts]
+   */
+  _setPaused(flag, opts = {}) {
+    const next = !!flag;
+    if (next === this._paused) return;
+    this._paused = next;
+    if (next) {
+      if (!opts.silent) this.audio?.playUiClick?.();
+      this.tweens?.pauseAll?.();
+      this.anims?.pauseAll?.();
+      if (this.time) this.time.paused = true;
+      try {
+        this.audio?._bgm?.pause?.();
+      } catch (_) {}
+      if (this.defenders) {
+        this.defenders.triggerHeld = false;
+        this.defenders.waterHeld = false;
+      }
+      this._pauseBtnTxt?.setText?.('▶ RESUME');
+      this._showPauseMenu();
+    } else {
+      this._destroyPauseMenu();
+      this.tweens?.resumeAll?.();
+      this.anims?.resumeAll?.();
+      if (this.time) this.time.paused = false;
+      try {
+        this.audio?._bgm?.resume?.();
+      } catch (_) {}
+      this._pauseBtnTxt?.setText?.('⏸ PAUSE');
+      if (!opts.silent) this.audio?.playUiClick?.();
+    }
+  }
+
+  _destroyPauseMenu() {
+    for (const n of this._pauseNodes || []) {
+      try {
+        n?.destroy?.();
+      } catch (_) {}
+    }
+    this._pauseNodes = [];
+    this._pauseMuteTxt = null;
+    this._pauseVolTxt = null;
+  }
+
+  _showPauseMenu() {
+    this._destroyPauseMenu();
+    const d = HUD_DEPTH + 140;
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+    const nodes = [];
+
+    const blocker = this.add
+      .rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x050910, 0.74)
+      .setScrollFactor(0)
+      .setDepth(d)
+      .setInteractive();
+    const panel = this.add
+      .rectangle(cx, cy, 430, 404, 0x0f1a26, 0.96)
+      .setStrokeStyle(3, 0xffd54f, 1)
+      .setScrollFactor(0)
+      .setDepth(d + 1);
+    const title = this.add
+      .text(cx, cy - 160, '⏸  PAUSED  遊戲暫停', {
+        fontFamily: 'sans-serif',
+        fontSize: '26px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 5,
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    const hint = this.add
+      .text(cx, cy - 126, '按 P 或 Esc 可快速恢復遊戲', {
+        fontFamily: 'sans-serif',
+        fontSize: '13px',
+        color: '#90a4ae',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    nodes.push(blocker, panel, title, hint);
+
+    const makeBtn = (y, label, fillCol, strokeCol, onClick) => {
+      const bg = this.add
+        .rectangle(cx, y, 310, 44, fillCol, 0.96)
+        .setStrokeStyle(2, strokeCol, 1)
+        .setScrollFactor(0)
+        .setDepth(d + 2)
+        .setInteractive({ useHandCursor: true });
+      const txt = this.add
+        .text(cx, y, label, {
+          fontFamily: 'sans-serif',
+          fontSize: '17px',
+          color: '#ffffff',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 3,
+        })
+        .setOrigin(0.5)
+        .setScrollFactor(0)
+        .setDepth(d + 3);
+      bg.on('pointerdown', onClick);
+      nodes.push(bg, txt);
+      return { bg, txt };
+    };
+
+    makeBtn(cy - 76, '▶  RESUME  繼續遊戲', 0x1b4332, 0x69f0ae, () => this._setPaused(false));
+    makeBtn(cy - 20, '↻  RESTART STAGE  重新開始本關', 0x1c2f45, 0x4fc3f7, () => {
+      this._setPaused(false, { silent: true });
+      this.scene.restart({
+        stage: this.stage,
+        endless: this.endless,
+        gold: this.runStartGold,
+        characterId: this.characterId,
+        selectedPetId: this.selectedPetId,
+        ownedWeapons: this.ownedWeapons,
+        ownedPets: this.ownedPets,
+        upgrades: this.weaponUpgrades,
+        perks: this.perks,
+      });
+    });
+    makeBtn(cy + 36, '🏠  MAIN MENU  返回主畫面', 0x3b1f2b, 0xff8a80, () => {
+      this._setPaused(false, { silent: true });
+      this.scene.start('TitleScene');
+    });
+
+    // Mute toggle button
+    const muteBtn = makeBtn(cy + 98, '', 0x1e2736, 0xffd54f, () => this._toggleMute());
+    this._pauseMuteTxt = muteBtn.txt;
+
+    // Volume control row: [ - ]   音量 VOLUME: 100%   [ + ]
+    const volY = cy + 154;
+    const volDown = this.add
+      .rectangle(cx - 122, volY, 52, 36, 0x182534, 0.96)
+      .setStrokeStyle(1.8, 0x80deea, 1)
+      .setScrollFactor(0)
+      .setDepth(d + 2)
+      .setInteractive({ useHandCursor: true });
+    const volDownTxt = this.add
+      .text(cx - 122, volY, '−', { fontFamily: 'sans-serif', fontSize: '22px', color: '#80deea', fontStyle: 'bold' })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
+    volDown.on('pointerdown', () => this._adjustVolume(-0.1));
+
+    const volUp = this.add
+      .rectangle(cx + 122, volY, 52, 36, 0x182534, 0.96)
+      .setStrokeStyle(1.8, 0x80deea, 1)
+      .setScrollFactor(0)
+      .setDepth(d + 2)
+      .setInteractive({ useHandCursor: true });
+    const volUpTxt = this.add
+      .text(cx + 122, volY, '+', { fontFamily: 'sans-serif', fontSize: '22px', color: '#80deea', fontStyle: 'bold' })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
+    volUp.on('pointerdown', () => this._adjustVolume(0.1));
+
+    this._pauseVolTxt = this.add
+      .text(cx, volY, '', {
+        fontFamily: 'sans-serif',
+        fontSize: '15px',
+        color: '#e0f2f1',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 3);
+
+    nodes.push(volDown, volDownTxt, volUp, volUpTxt, this._pauseVolTxt);
+    this._pauseNodes = nodes;
+    this._syncAudioButtons();
   }
 
   /**
@@ -1585,12 +1871,20 @@ export default class StageScene extends Phaser.Scene {
   }
 
   _refreshHud() {
-    const t = Math.min(STAGE_DURATION, Math.floor(this.waveManager.getElapsed()));
+    const rawSec = Math.floor(this.waveManager.getElapsed());
     const alive = this.zombies.filter((z) => z.alive).length;
     const wave = this.waveManager.getCurrentWave();
 
-    this.hudTime.setText(`TIME ${t}s`);
-    this.hudWave.setText(`WAVE ${wave}`);
+    if (this.endless) {
+      this.hudTime.setText(`TIME ${Math.floor(this._endlessElapsed || rawSec)}s`);
+    } else if (rawSec >= STAGE_DURATION) {
+      // Keep counting past 90s during Final Stand and show remaining enemies clearly!
+      this.hudTime.setText(`FINAL ${rawSec}s (LEFT ${alive})`);
+    } else {
+      // Show 90-second wave countdown context clearly
+      this.hudTime.setText(`TIME ${rawSec}s/${STAGE_DURATION}s`);
+    }
+    this.hudWave.setText(this.endless ? 'ENDLESS' : `WAVE ${wave}`);
     // On-field only. Adding the unspawned budget showed 118 at stage start.
     this.hudEnemies.setText(`ENEMIES ${alive}`);
     this.hudBarricade.setText(`WALL ${Math.ceil(this.barricade.hp)}`);
@@ -1650,9 +1944,10 @@ export default class StageScene extends Phaser.Scene {
   }
 
   update(_time, delta) {
+    // Freeze ALL gameplay (enemies, timer, spawns, wall damage) while paused!
+    if (this.ended || this._paused) return;
     // Restores tween / anim timescale when the overkill hitch ends.
     const hitlag = tickHitlag(this);
-    if (this.ended) return;
 
     // Enforce X-only scroll (no Y drift)
     const cam = this.cameras.main;
@@ -1685,48 +1980,73 @@ export default class StageScene extends Phaser.Scene {
     const deltaMs = rawMs * hitlag;
     const deltaSec = deltaMs / 1000;
 
-    // Spawns
-    const due = this.waveManager.update(deltaSec);
-    for (const intent of due) {
-      this._spawnZombie(intent);
-    }
-    if (
-      !this._clownSpawned &&
-      this._clownTriggerSec != null &&
-      this.waveManager.getElapsed() >= this._clownTriggerSec
-    ) {
-      this._clownSpawned = true;
-      this._spawnTreasureClown();
-    }
-    // Stage 3 & 4 Brute unstoppable juggernaut elites
-    const elapsedNow = this.waveManager.getElapsed();
-    while (this._bruteTriggers.length > 0 && elapsedNow >= this._bruteTriggers[0]) {
-      this._bruteTriggers.shift();
-      this._spawnBruteElite();
-    }
-    // Stage 3 Mid-Boss: Steel-Balam warning at 46s -> spawns 1.8s later at 47.8s!
-    if (this._steelBossState === 'pending' && elapsedNow >= 46) {
-      this._steelBossState = 'warned';
-      this._clearBanner();
-      this.audio?.playUiWave?.();
-      this.comboHud?.triggerBossAlarm?.();
-      this._showBanner({
-        icon: UI.wave,
-        title: 'MID-BOSS: STEEL BALAM',
-        zh: '⚠ 鋼鐵巴蘭重裝進場！善用蓄力 L3 破盾！',
-        hold: 1800,
-        ribbon: true,
-        accent: 0xff5252,
-      });
-    } else if (this._steelBossState === 'warned' && elapsedNow >= 47.8) {
-      this._steelBossState = 'spawned';
-      this._spawnSteelBalamBoss();
-    }
-    // Stage 5 Boss reinforcement waves (every 20s while Lava-Balon is alive)
-    while (this._stage5ReinforceTriggers.length > 0 && elapsedNow >= this._stage5ReinforceTriggers[0]) {
-      this._stage5ReinforceTriggers.shift();
-      const bossAlive = this.zombies.some((z) => z?.alive && z.skin?.id === 'lava-balon');
-      if (bossAlive) this._spawnStage5Reinforcements();
+    // Spawns — strictly halted during FINAL STAND (after 90s wave limit) so no new enemies enter!
+    const inFinalStand = !this.demoEnemyId && !this.endless && this.waveManager.isTimeUp();
+    if (inFinalStand) {
+      this._stage2DeferredSpawns.length = 0;
+      if (this.waveManager.getRemainingToSpawn() > 0) {
+        this.waveManager.clearPendingSpawns?.();
+      }
+      // Still advance elapsed clock so FINAL timer keeps counting past 90s
+      this.waveManager.update(deltaSec);
+    } else {
+      const due = this.waveManager.update(deltaSec);
+      // P0 Stage 2 balance: cap simultaneous enemies in Wave 3 (max 4) and Wave 4 (max 6)
+      const curWave = this.waveManager.getCurrentWave();
+      const s2Cap = !this.endless && this.stage === 2
+        ? (curWave === 3 ? 4 : curWave === 4 ? 6 : Infinity)
+        : Infinity;
+      if (Number.isFinite(s2Cap)) {
+        for (const intent of due) this._stage2DeferredSpawns.push(intent);
+        let liveNow = this.zombies.reduce((acc, z) => acc + (z?.alive ? 1 : 0), 0);
+        while (this._stage2DeferredSpawns.length > 0 && liveNow < s2Cap) {
+          this._spawnZombie(this._stage2DeferredSpawns.shift());
+          liveNow += 1;
+        }
+      } else {
+        for (const intent of due) {
+          this._spawnZombie(intent);
+        }
+      }
+
+      if (
+        !this._clownSpawned &&
+        this._clownTriggerSec != null &&
+        this.waveManager.getElapsed() >= this._clownTriggerSec
+      ) {
+        this._clownSpawned = true;
+        this._spawnTreasureClown();
+      }
+      // Stage 3 & 4 Brute unstoppable juggernaut elites
+      const elapsedNow = this.waveManager.getElapsed();
+      while (this._bruteTriggers.length > 0 && elapsedNow >= this._bruteTriggers[0]) {
+        this._bruteTriggers.shift();
+        this._spawnBruteElite();
+      }
+      // Stage 3 Mid-Boss: Steel-Balam warning at 46s -> spawns 1.8s later at 47.8s!
+      if (this._steelBossState === 'pending' && elapsedNow >= 46) {
+        this._steelBossState = 'warned';
+        this._clearBanner();
+        this.audio?.playUiWave?.();
+        this.comboHud?.triggerBossAlarm?.();
+        this._showBanner({
+          icon: UI.wave,
+          title: 'MID-BOSS: STEEL BALAM',
+          zh: '⚠ 鋼鐵巴蘭重裝進場！善用蓄力 L3 破盾！',
+          hold: 1800,
+          ribbon: true,
+          accent: 0xff5252,
+        });
+      } else if (this._steelBossState === 'warned' && elapsedNow >= 47.8) {
+        this._steelBossState = 'spawned';
+        this._spawnSteelBalamBoss();
+      }
+      // Stage 5 Boss reinforcement waves (every 20s while Lava-Balon is alive)
+      while (this._stage5ReinforceTriggers.length > 0 && elapsedNow >= this._stage5ReinforceTriggers[0]) {
+        this._stage5ReinforceTriggers.shift();
+        const bossAlive = this.zombies.some((z) => z?.alive && z.skin?.id === 'lava-balon');
+        if (bossAlive) this._spawnStage5Reinforcements();
+      }
     }
 
     // Zombies move / contact DPS — per-zombie contactXAt(y) matches slanted posts.
@@ -1747,7 +2067,9 @@ export default class StageScene extends Phaser.Scene {
       if (petDmg > 0 && z.petBiteTarget) {
         z.petBiteTarget.takeDamage(petDmg);
       } else {
-        const dealt = z.contactDamage(deltaSec);
+        // P0 Stage 2 balance: reduce enemy wall damage by 20% in Stage 2
+        const stageWallDmgMul = !this.endless && this.stage === 2 ? 0.8 : 1;
+        const dealt = z.contactDamage(deltaSec) * stageWallDmgMul;
         barricadeDmg += dealt;
         z.addBarricadeDmg(dealt);
       }
@@ -2404,7 +2726,7 @@ export default class StageScene extends Phaser.Scene {
     addKitImage(this, cx, cy, UI.dialog, { depth: d + 1 });
     if (this.textures?.exists?.(PIXELLAB_KEYS.uiStarsRating) && this.add?.image) {
       this._pinOverlay(
-        this.add.image(cx, cy - 118, PIXELLAB_KEYS.uiStarsRating).setDisplaySize(290, 126).setDepth(d + 2)
+        this.add.image(cx, cy - 136, PIXELLAB_KEYS.uiStarsRating).setDisplaySize(244, 104).setDepth(d + 2)
       );
     }
     addKitText(this, cx, cy - 84, `STAGE ${this.stage} CLEAR`, {

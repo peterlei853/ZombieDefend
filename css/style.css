@@ -85,6 +85,147 @@ html, body {
 #fs-btn:active {
   opacity: 1;
 }
+#school-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background:
+    radial-gradient(circle at 50% 24%, rgba(79, 195, 247, 0.22) 0%, transparent 52%),
+    linear-gradient(180deg, #122136 0%, #1b2838 56%, #24332a 100%);
+  color: #f6e7c2;
+  transition: opacity 0.25s ease;
+}
+#school-loader[hidden] {
+  display: none;
+}
+#school-loader.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+.loader-card {
+  width: 100%;
+  max-width: 520px;
+  padding: 26px 28px 24px;
+  border-radius: 18px;
+  border: 2.5px solid #ffd54f;
+  background: rgba(14, 24, 34, 0.92);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.65), 0 0 28px rgba(79, 195, 247, 0.16);
+  text-align: center;
+}
+.loader-school-tag {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 213, 79, 0.65);
+  background: rgba(255, 213, 79, 0.12);
+  color: #ffe082;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 14px;
+}
+.loader-stage-art {
+  position: relative;
+  height: 146px;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(128, 222, 234, 0.35);
+  background:
+    linear-gradient(180deg, #1b314d 0%, #24405c 58%, #344a3c 58%, #2a3b31 100%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+}
+.loader-gate-pillar {
+  position: absolute;
+  bottom: 0;
+  width: 34px;
+  height: 104px;
+  background: linear-gradient(180deg, #7a5c45 0%, #594130 100%);
+  border-top: 5px solid #d7c3a3;
+  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.25);
+}
+.loader-gate-pillar.left {
+  left: 42px;
+}
+.loader-gate-pillar.right {
+  right: 42px;
+}
+.loader-hero-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.loader-hero-sprite {
+  width: 92px;
+  height: 92px;
+  background-image: url('../assets/library/characters/hero/girl/strips/player-girl-idle.png');
+  background-repeat: no-repeat;
+  background-size: 736px 92px;
+  image-rendering: pixelated;
+  transform: scale(1.42);
+  transform-origin: center bottom;
+  animation: zdHeroIdle 0.85s steps(8) infinite;
+}
+.loader-hero-shadow {
+  width: 66px;
+  height: 12px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  margin-top: -6px;
+}
+@keyframes zdHeroIdle {
+  from { background-position-x: 0; }
+  to { background-position-x: -736px; }
+}
+.loader-title {
+  font-size: 32px;
+  font-weight: 900;
+  color: #ffe082;
+  letter-spacing: 0.04em;
+  text-shadow: 0 3px 12px rgba(255, 213, 79, 0.35);
+  margin-bottom: 4px;
+}
+.loader-story {
+  font-size: 13px;
+  color: #cfd8dc;
+  margin-bottom: 16px;
+}
+.loader-bar-track {
+  width: 100%;
+  height: 24px;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 2px solid #ffd54f;
+  background: #0a121b;
+  overflow: hidden;
+}
+.loader-bar-fill {
+  width: 6%;
+  height: 100%;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #29b6f6 0%, #4dd0e1 55%, #ffd54f 100%);
+  box-shadow: 0 0 14px rgba(79, 195, 247, 0.65);
+  transition: width 0.14s ease-out;
+}
+.loader-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  font-family: monospace, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  color: #80deea;
+}
 #token-gate {
   position: fixed;
   inset: 0;

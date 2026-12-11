@@ -161,22 +161,80 @@ export class VirtualControls {
 
     this._createObjects();
     this._chargeRing = scene.add?.graphics?.()?.setScrollFactor?.(0)?.setDepth?.(CONTROL_DEPTH + 3) || null;
+    this._createFireChargeBar();
     this._layout();
+    this.updateCharge(null);
     this._bind();
   }
 
+  /** Visible horizontal charge progress bar sitting directly above the bottom-right FIRE button. */
+  _createFireChargeBar() {
+    const scene = this.scene;
+    if (!scene?.add?.rectangle) return;
+    this._fireBarW = 108;
+    this._fireBarH = 12;
+    this._fireBarBg = scene.add
+      .rectangle(0, 0, this._fireBarW + 4, this._fireBarH + 4, 0x09131f, 0.88)
+      .setStrokeStyle(1.8, 0x4fc3f7, 0.9)
+      .setScrollFactor(0)
+      .setDepth(CONTROL_DEPTH + 4);
+    this._fireBarFg = scene.add
+      .rectangle(0, 0, this._fireBarW, this._fireBarH, 0x4fc3f7, 1)
+      .setOrigin(0, 0.5)
+      .setScale(0.001, 1)
+      .setScrollFactor(0)
+      .setDepth(CONTROL_DEPTH + 5);
+    this._fireBarTxt = scene.add.text?.(0, 0, '蓄力 CHARGE', {
+      fontFamily: 'sans-serif',
+      fontSize: '11px',
+      color: '#b3e5fc',
+      fontStyle: 'bold',
+      stroke: '#000000',
+      strokeThickness: 3,
+    })
+      ?.setOrigin?.(0.5)
+      ?.setScrollFactor?.(0)
+      ?.setDepth?.(CONTROL_DEPTH + 6) || null;
+  }
+
   /**
-   * Draw a live Water Cannon charge arc right around the bottom-right FIRE button
-   * so mobile players see L1/L2/L3 charge right under their right thumb!
+   * Draw a live Water Cannon charge arc + visible bar right above the bottom-right FIRE button
+   * so both desktop and mobile players clearly see charge progress!
    * @param {{ active?: boolean, tier?: number, ratio?: number }|null} info
    */
   updateCharge(info) {
     const g = this._chargeRing;
-    if (!g || this._destroyed) return;
+    if (this._destroyed) return;
+    const active = !!info?.active;
+    const ratio = active ? Math.max(0.06, Math.min(1, Number(info.ratio) || 0)) : 0;
+    const tier = Number(info?.tier) || 1;
+    const col = tier >= 3 ? 0xff5252 : tier === 2 ? 0xffd54f : 0x4fc3f7;
+
+    if (this._fireBarBg && this._fireBarFg) {
+      const bx = this.btnCX;
+      const by = this.btnCY - BTN_RADIUS - 20;
+      this._fireBarBg.setPosition(bx, by);
+      this._fireBarBg.setStrokeStyle?.(1.8, active ? col : 0x4fc3f7, active ? 1 : 0.72);
+      this._fireBarFg.setPosition(bx - this._fireBarW / 2, by);
+      this._fireBarFg.setScale(active ? ratio : 0.001, 1);
+      this._fireBarFg.setFillStyle(col, 1);
+      if (this._fireBarTxt) {
+        this._fireBarTxt.setPosition(bx, by - 14);
+        const label = !active
+          ? '按住蓄力 CHARGE'
+          : tier >= 3
+          ? 'MAX 滿格發射!!'
+          : tier === 2
+          ? 'LV2 蓄力中...'
+          : '蓄力中...';
+        if (this._fireBarTxt.text !== label) this._fireBarTxt.setText(label);
+        this._fireBarTxt.setColor(tier >= 3 ? '#ff8a80' : tier === 2 ? '#ffe082' : '#b3e5fc');
+      }
+    }
+
+    if (!g) return;
     g.clear();
-    if (!info?.active) return;
-    const ratio = Math.max(0.05, Math.min(1, Number(info.ratio) || 0));
-    const col = info.tier >= 3 ? 0xff5252 : info.tier === 2 ? 0xffd54f : 0x4fc3f7;
+    if (!active) return;
     const r = BTN_RADIUS + 8;
     const start = -Math.PI / 2;
     const end = start + Math.PI * 2 * ratio;
@@ -573,6 +631,12 @@ export class VirtualControls {
     this.buttonLabel?.destroy();
     this._chargeRing?.destroy();
     this._chargeRing = null;
+    this._fireBarBg?.destroy();
+    this._fireBarFg?.destroy();
+    this._fireBarTxt?.destroy();
+    this._fireBarBg = null;
+    this._fireBarFg = null;
+    this._fireBarTxt = null;
     this.dx = 0;
     this.dy = 0;
   }

@@ -117,9 +117,9 @@ export const STAT_SHOP_OFFERS = Object.freeze([
   },
   {
     id: WALL_REPAIR_ID,
-    titleEn: 'MED SHIELD',
-    titleZh: '緊急裝甲補強',
-    descZh: `每級額外獲得 +${WALL_REPAIR_STEP} 城牆強化血量`,
+    titleEn: 'WALL REPAIR',
+    titleZh: '城牆修復＆裝甲補強',
+    descZh: `修復城牆並永久額外獲得 +${WALL_REPAIR_STEP} 強化血量`,
     color: 0xec407a,
     accent: '#f48fb1',
     maxLv: 10,

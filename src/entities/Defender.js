@@ -1,4 +1,4 @@
-import { BULLET_SIZE } from '../data/waves.js';
+import { BULLET_SIZE, GAME_HEIGHT, GAME_WIDTH } from '../data/waves.js';
 import { GAME_CONFIG } from '../data/GameConfig.js';
 import {
   depthFromY,
@@ -248,7 +248,11 @@ export class DefenderGroup {
   }
 
   _clampGrassY(y) {
-    return Math.min(grassYMax(), Math.max(grassYMin(), y));
+    const cam = this.scene?.cameras?.main;
+    const hasCam = Number.isFinite(cam?.scrollX);
+    const minY = grassYMin();
+    const maxY = hasCam ? Math.min(grassYMax(), GAME_HEIGHT - layoutPx(14)) : grassYMax();
+    return Math.min(maxY, Math.max(minY, y));
   }
 
   /** Barricade safe-zone X for a lane Y. Recoil is not part of this anchor. */
@@ -259,10 +263,19 @@ export class DefenderGroup {
   _syncPlayerTransform() {
     const y = this._clampGrassY(this.player.y);
     this.player.y = y;
-    // Lane clamp owns X. Shotgun recoil is a temporary +X on this same body.
-    this.player.x = this._laneAnchorX(y) + this.recoilX;
     const s = displayScaleFromY(y);
     this.player.setScale(s);
+    // Lane clamp owns X, strictly clamped inside visible viewport so character NEVER moves off-screen!
+    let x = this._laneAnchorX(y) + this.recoilX;
+    const cam = this.scene?.cameras?.main;
+    if (Number.isFinite(cam?.scrollX)) {
+      const viewW = this.scene?.scale?.width || GAME_WIDTH;
+      const halfW = Math.max(layoutPx(22), Math.abs((this.player.displayWidth || 72) * 0.36));
+      const minX = cam.scrollX + halfW + layoutPx(8);
+      const maxX = cam.scrollX + viewW - halfW - layoutPx(10);
+      x = Math.min(maxX, Math.max(minX, x));
+    }
+    this.player.x = x;
     this.player.setDepth(depthFromY(y));
     this._syncWeaponProp();
   }

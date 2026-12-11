@@ -190,6 +190,8 @@ export async function bootWithAccessGate(onAuthorized) {
     return;
   }
 
+  const loader = doc.getElementById('school-loader');
+  if (loader) loader.hidden = true;
   gate.hidden = false;
   if (urlToken && errEl) {
     errEl.textContent = '❌ 連結內的邀請 Token 無效或已過期，請重新輸入';
@@ -214,6 +216,7 @@ export async function bootWithAccessGate(onAuthorized) {
     stripTokenFromUrl(win);
     if (errEl) errEl.textContent = '';
     gate.hidden = true;
+    win.__ZD_LOADER?.show?.();
     await onAuthorized();
   });
 }

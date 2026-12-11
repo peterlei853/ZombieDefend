@@ -14,6 +14,28 @@
 </head>
 <body>
   <div id="game-host"></div>
+  <div id="school-loader" role="status" aria-live="polite">
+    <div class="loader-card">
+      <div class="loader-school-tag">🏫 SUNRISE HIGH SCHOOL · 晨光中學</div>
+      <div class="loader-stage-art">
+        <div class="loader-gate-pillar left"></div>
+        <div class="loader-hero-wrap">
+          <div class="loader-hero-sprite" aria-label="Student defender"></div>
+          <div class="loader-hero-shadow"></div>
+        </div>
+        <div class="loader-gate-pillar right"></div>
+      </div>
+      <div class="loader-title">ZombieDefend</div>
+      <div class="loader-story">學生們守衛校園城牆，擊退喪屍大軍！</div>
+      <div class="loader-bar-track">
+        <div id="loader-bar-fill" class="loader-bar-fill"></div>
+      </div>
+      <div class="loader-meta">
+        <span id="loader-status">Loading...</span>
+        <span id="loader-pct">0%</span>
+      </div>
+    </div>
+  </div>
   <div id="token-gate" hidden aria-modal="true" role="dialog" aria-labelledby="token-gate-title">
     <div class="token-card">
       <div class="token-badge">🔒 PRIVATE PLAYTEST</div>
@@ -44,6 +66,48 @@
   <button id="fs-btn" type="button" aria-label="Fullscreen" title="全屏 / Fullscreen">⛶</button>
   <script>
     (function () {
+      var loader = document.getElementById('school-loader');
+      var fill = document.getElementById('loader-bar-fill');
+      var pctEl = document.getElementById('loader-pct');
+      var statusEl = document.getElementById('loader-status');
+      var shownPct = 0;
+      var tick = null;
+      function renderPct(p, msg) {
+        var clamped = Math.max(shownPct, Math.min(100, Math.round(p)));
+        shownPct = clamped;
+        if (fill) fill.style.width = Math.max(4, clamped) + '%';
+        if (pctEl) pctEl.textContent = clamped + '%';
+        if (msg && statusEl) statusEl.textContent = msg;
+      }
+      // Smoothly animate 0% -> 18% while Phaser CDN & modules bootstrap so page feels alive from 0ms
+      renderPct(6, 'Loading...');
+      tick = setInterval(function () {
+        if (shownPct < 18) renderPct(shownPct + 3, 'Loading...');
+        else { clearInterval(tick); tick = null; }
+      }, 180);
+      window.__ZD_LOADER = {
+        show: function () {
+          if (loader) {
+            loader.hidden = false;
+            loader.classList.remove('fade-out');
+          }
+        },
+        setProgress: function (ratio, msg) {
+          if (tick) { clearInterval(tick); tick = null; }
+          var mapped = 18 + Math.max(0, Math.min(1, Number(ratio) || 0)) * 82;
+          renderPct(mapped, msg || 'Loading...');
+        },
+        hide: function () {
+          if (tick) { clearInterval(tick); tick = null; }
+          renderPct(100, 'Loading... 100%');
+          if (!loader) return;
+          loader.classList.add('fade-out');
+          setTimeout(function () {
+            if (loader) loader.hidden = true;
+          }, 260);
+        },
+      };
+
       var btn = document.getElementById('fs-btn');
       var el = document.documentElement;
       if (!btn || !el.requestFullscreen) {

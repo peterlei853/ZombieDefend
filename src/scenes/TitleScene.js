@@ -38,27 +38,133 @@ export default class TitleScene extends Phaser.Scene {
   create() {
     createLibraryAnims(this);
     const { width, height } = this.scale;
+    this._modalOpen = false;
+    this._modalClosedAt = 0;
 
-    if (!addTitleBackdrop(this, width, height)) {
-      if (this.textures.exists('bg-campus-night-full')) {
-        this.add.image(0, 0, 'bg-campus-night-full').setOrigin(0, 0);
-        this.add.rectangle(width / 2, height / 2, width, height, 0x070b10, 0.5);
-      } else {
-        this.add.rectangle(width / 2, height / 2, width, height, 0x0b0f14);
-      }
+    // Keep addTitleBackdrop wired for legacy kit checks, then layer our clean
+    // Sunrise High School campus backdrop so "ZombieDefend" is the ONLY title!
+    addTitleBackdrop(this, width, height);
+    if (this.textures.exists('bg-campus-night-full')) {
+      this.add
+        .image(width / 2, height / 2, 'bg-campus-night-full')
+        .setDisplaySize(width, height)
+        .setDepth(1);
+      this.add.rectangle(width / 2, height / 2, width, height, 0x070d16, 0.36).setDepth(1.2);
+    } else {
+      this.add.rectangle(width / 2, height / 2, width, height, 0x0f1a28).setDepth(1);
     }
 
-    // Sit the card over the painted button row so the splash logo stays visible.
-    const cardY = Math.round(height * 0.66);
+    // School Gate archway + unified "ZombieDefend" top banner + story line
+    const schoolBannerGfx = this.add.graphics().setDepth(1.6);
+    schoolBannerGfx.fillStyle(0x5d4037, 0.92);
+    schoolBannerGfx.fillRect(width / 2 - 280, 150, 26, 130);
+    schoolBannerGfx.fillRect(width / 2 + 254, 150, 26, 130);
+    schoolBannerGfx.fillStyle(0x1b3b2c, 0.94);
+    schoolBannerGfx.fillRect(width / 2 - 260, 154, 520, 32);
+    schoolBannerGfx.lineStyle(2, 0xffd54f, 0.95);
+    schoolBannerGfx.strokeRect(width / 2 - 260, 154, 520, 32);
+
+    this.add
+      .text(width / 2, 68, 'ZombieDefend', {
+        fontFamily: 'monospace, sans-serif',
+        fontSize: '58px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#1a0e05',
+        strokeThickness: 10,
+      })
+      .setOrigin(0.5)
+      .setDepth(3);
+
+    this.add
+      .text(width / 2, 122, '校園喪屍爆發！學生們守住校門城牆，用蓄力水炮擊退喪屍大軍！', {
+        fontFamily: 'sans-serif',
+        fontSize: '16px',
+        color: '#e0f7fa',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(3);
+
+    this.add
+      .text(width / 2, 170, '🏫 SUNRISE HIGH SCHOOL · 晨光中學防衛線', {
+        fontFamily: 'sans-serif',
+        fontSize: '14px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setDepth(3);
+
+    // Compact visual 4-step quick-guide bar on the start screen
+    this.add
+      .rectangle(width / 2, 214, 760, 30, 0x0b1522, 0.86)
+      .setStrokeStyle(1.5, 0x4fc3f7, 0.8)
+      .setDepth(2.5);
+    this.add
+      .text(
+        width / 2,
+        214,
+        '① 搖桿 / W·S / ↑·↓ 移動    ▶    ② 長按 FIRE / Space 蓄力 2-3秒    ▶    ③ 放開發射巨浪    ▶    ④ 守住校牆＆商店升級',
+        {
+          fontFamily: 'sans-serif',
+          fontSize: '12.5px',
+          color: '#b3e5fc',
+          fontStyle: 'bold',
+        }
+      )
+      .setOrigin(0.5)
+      .setDepth(3);
+
+    // Sit the main control card cleanly below the school header
+    const cardY = Math.round(height * 0.65);
     addKitImage(this, width / 2, cardY, UI.dialog, { depth: 2 });
 
-    // Dialog header is navy; the body is parchment. Outlined/cream on the
-    // header, ink on the body, parchment button in the lower band.
+    // Dialog header is navy; the body is parchment.
     const titleLogo = addKitText(this, width / 2, cardY - 72, 'ZombieDefend', {
       font: FONT_HUD,
       size: 32,
       depth: 4,
     });
+
+    // Live animated Student Hero + all 4 cute baby pets standing in front of the school gate!
+    if (this.textures.exists('player-girl-idle') && this.add?.sprite) {
+      const heroShadow = this.add.ellipse(215, 558, 76, 20, 0x000000, 0.42).setDepth(3);
+      const heroSpr = this.add
+        .sprite(215, 560, 'player-girl-idle', 0)
+        .setOrigin(0.5, 1)
+        .setScale(2.1)
+        .setFlipX(true)
+        .setDepth(4);
+      if (this.anims?.exists?.('player-girl-idle')) heroSpr.play('player-girl-idle');
+      this.tweens?.add?.({ targets: heroShadow, scaleX: 0.92, duration: 900, yoyo: true, repeat: -1 });
+    }
+    const crewSpecs = [
+      { key: 'pet-phoenix-baby-idle', x: 96, y: 612, scale: 1.95 },
+      { key: 'pet-panda-baby-idle', x: 326, y: 572, scale: 2.0 },
+      { key: 'pet-lion-baby-idle', x: 274, y: 636, scale: 1.95 },
+    ];
+    for (const c of crewSpecs) {
+      if (!this.textures.exists(c.key) || !this.add?.sprite) continue;
+      this.add.ellipse(c.x, c.y - 4, 52, 14, 0x000000, 0.36).setDepth(3);
+      const sp = this.add
+        .sprite(c.x, c.y, c.key, 0)
+        .setOrigin(0.5, 1)
+        .setScale(c.scale)
+        .setFlipX(true)
+        .setDepth(4);
+      if (this.anims?.exists?.(c.key)) sp.play(c.key);
+      this.tweens?.add?.({
+        targets: sp,
+        y: c.y - 4,
+        duration: 850 + Math.round(Math.random() * 250),
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    }
 
     // Add cute Baby Azure Dragon (小青龍) standing beside the Hero at the same scale as the other 3 baby pets!
     const dragonKey = this.textures.exists('pet-dragon-baby-idle') ? 'pet-dragon-baby-idle' : null;
@@ -179,10 +285,11 @@ export default class TitleScene extends Phaser.Scene {
         upgrades: upgrades && typeof upgrades === 'object' ? { ...upgrades } : undefined,
       };
     };
+    const modalBlocked = () => this._modalOpen || (this.time?.now || 0) < (this._modalClosedAt || 0);
     // Pets are now recruited in the Shop (no start-menu PetSelect screen).
     // Stage buttons & START launch directly into StageScene.
     const startStage = (stage) => {
-      if (left) return;
+      if (left || modalBlocked()) return;
       left = true;
       this.audio?.playUiClick();
       const payload = payloadFor(stage);
@@ -223,25 +330,45 @@ export default class TitleScene extends Phaser.Scene {
     }
 
     const startY = cardY + 96;
-    addKitText(this, width / 2, startY + 46, 'HOLD SPACE OR FIRE', {
-      font: FONT_TINY,
-      size: 13,
-      color: '#f6e7c2',
-      depth: 4,
-    });
-    addKitText(this, width / 2, startY + 64, '點按 L1 · 按住蓄力發射', {
-      system: true,
-      size: 13,
-      color: '#f6e7c2',
-      depth: 4,
-    });
+    this.add
+      .text(width / 2, startY + 46, '電腦：W/S 或 ↑/↓ 移動・長按 Space 蓄力 2-3 秒放開發射', {
+        fontFamily: 'sans-serif',
+        fontSize: '13px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5)
+      .setDepth(4);
+    this.add
+      .text(width / 2, startY + 66, '手機：左側搖桿移動・長按 FIRE 蓄力發射，守住校門圍牆！', {
+        fontFamily: 'sans-serif',
+        fontSize: '13px',
+        color: '#b3e5fc',
+        fontStyle: 'bold',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5)
+      .setDepth(4);
     addKitImage(this, width / 2 - 100, startY, UI.ready, { depth: 4 });
     const btn = addParchmentButton(this, width / 2, startY, 'START', () => startStage(getDefaultStage()), {
       scale: 1.9,
       depth: 4,
     });
-    addParchmentButton(this, width / 2 + 240, startY, 'ENDLESS', () => {
-      if (left) return;
+    // One-page illustrated tutorial button on the left of START
+    addParchmentButton(this, width / 2 - 245, startY, 'HOW TO PLAY', () => {
+      if (modalBlocked()) return;
+      this.audio?.playUiClick();
+      this._showTutorialModal();
+    }, {
+      scale: 1.75,
+      fontSize: 12,
+      depth: 4,
+    });
+    addParchmentButton(this, width / 2 + 245, startY, 'ENDLESS', () => {
+      if (left || modalBlocked()) return;
       left = true;
       this.audio?.playUiClick();
       const ownedPets = this.registry.get('ownedPets') || [];
@@ -278,6 +405,7 @@ export default class TitleScene extends Phaser.Scene {
       }
     );
     addParchmentButton(this, 108, height - 28, 'BADGES', () => {
+      if (modalBlocked()) return;
       this.audio?.playUiClick();
       this._showAchievementsModal();
     }, {
@@ -338,11 +466,11 @@ export default class TitleScene extends Phaser.Scene {
       this._narration.say('disaster', NARRATION.disaster);
     }
 
-    this.input.keyboard?.once('keydown-ENTER', () => startStage(getDefaultStage()));
-    this.input.keyboard?.once('keydown-SPACE', () => startStage(getDefaultStage()));
+    this.input.keyboard?.on('keydown-ENTER', () => startStage(getDefaultStage()));
+    this.input.keyboard?.on('keydown-SPACE', () => startStage(getDefaultStage()));
     const digitCodes = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'ZERO'];
     digitCodes.forEach((code, index) => {
-      this.input.keyboard?.once(`keydown-${code}`, () => {
+      this.input.keyboard?.on(`keydown-${code}`, () => {
         const stage = index + 1;
         if (stage > PLAYABLE_STAGE_CAP) return;
         startStage(stage);
@@ -413,8 +541,101 @@ export default class TitleScene extends Phaser.Scene {
     this.events.once('shutdown', () => timer?.remove?.(false));
   }
 
+  /** P1: One-page illustrated tutorial modal for both desktop & mobile players. */
+  _showTutorialModal() {
+    if (this._modalOpen) return;
+    this._modalOpen = true;
+    const { width, height } = this.scale;
+    const nodes = [];
+    const d = 44;
+
+    const bg = this.add.rectangle(width / 2, height / 2, width, height, 0x050910, 0.88)
+      .setScrollFactor(0).setDepth(d).setInteractive();
+    const panel = this.add.rectangle(width / 2, height / 2, 980, 560, 0x0e1824, 0.97)
+      .setStrokeStyle(3, 0xffd54f, 1).setScrollFactor(0).setDepth(d + 1);
+    const heading = this.add.text(width / 2, 122, '📖 HOW TO PLAY · 校園防衛戰玩法教學', {
+      fontFamily: 'sans-serif', fontSize: '28px', color: '#ffe082', fontStyle: 'bold',
+      stroke: '#000000', strokeThickness: 5,
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(d + 2);
+    const sub = this.add.text(width / 2, 160, '守住晨光中學圍牆 90 秒並清光殘敵，過關即可選天賦＋逛商店變強！', {
+      fontFamily: 'sans-serif', fontSize: '15px', color: '#80deea', fontStyle: 'bold',
+    }).setOrigin(0.5).setScrollFactor(0).setDepth(d + 2);
+    nodes.push(bg, panel, heading, sub);
+
+    const cards = [
+      {
+        step: 'STEP 1 · 移動站位',
+        icon: '🕹️  W / S   ↑ / ↓',
+        color: 0x4fc3f7,
+        accent: '#80deea',
+        lines: '電腦：按 W / S 或 ↑ / ↓ 上下移動\n手機：拖曳左下角虛擬搖桿\n對準怪物走道，也能幫友方神獸補血！',
+      },
+      {
+        step: 'STEP 2 · 按住蓄力 2–3 秒',
+        icon: '⚡  HOLD FIRE / SPACE',
+        color: 0xffd54f,
+        accent: '#ffe082',
+        lines: '電腦：按住 Space 鍵蓄力 2–3 秒\n手機：按住右下角 FIRE 按鈕蓄力\n觀察 FIRE 上方蓄力條：藍 → 金 → 紅滿格！',
+      },
+      {
+        step: 'STEP 3 · 放開轟出巨浪',
+        icon: '🌊  RELEASE TO SHOOT',
+        color: 0xff7043,
+        accent: '#ffab91',
+        lines: '短按連射水彈，蓄滿放開射出穿透巨浪\n可震碎防暴護盾、引爆場中紅油桶炸飛怪群\n水砲射過友方神獸還會補血＋加速 35%！',
+      },
+      {
+        step: 'STEP 4 · 守牆・選天賦・逛商店',
+        icon: '🏫  DEFEND & UPGRADE',
+        color: 0x69f0ae,
+        accent: '#a5d6a7',
+        lines: '左上角 ❤ 紅心血條＝校門城牆血量\n按 P 或 Esc 可隨時暫停／調整音量\n過關三選一戰術天賦，進商店買槍、修牆、招神獸！',
+      },
+    ];
+
+    const cardW = 440;
+    const cardH = 162;
+    const gapX = 28;
+    const gapY = 22;
+    const startX = width / 2 - (cardW + gapX) / 2;
+    const startY = 278;
+
+    cards.forEach((c, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = startX + col * (cardW + gapX);
+      const cy = startY + row * (cardH + gapY);
+      const box = this.add.rectangle(cx, cy, cardW, cardH, 0x132233, 0.96)
+        .setStrokeStyle(2.5, c.color, 0.95).setScrollFactor(0).setDepth(d + 2);
+      const pill = this.add.rectangle(cx, cy - 52, cardW - 28, 30, 0x09131d, 0.92)
+        .setStrokeStyle(1.5, c.color, 0.8).setScrollFactor(0).setDepth(d + 3);
+      const tStep = this.add.text(cx - cardW / 2 + 24, cy - 52, c.step, {
+        fontFamily: 'sans-serif', fontSize: '15px', color: c.accent, fontStyle: 'bold',
+      }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(d + 4);
+      const tIcon = this.add.text(cx + cardW / 2 - 24, cy - 52, c.icon, {
+        fontFamily: 'monospace, sans-serif', fontSize: '13px', color: '#ffffff', fontStyle: 'bold',
+      }).setOrigin(1, 0.5).setScrollFactor(0).setDepth(d + 4);
+      const tBody = this.add.text(cx - cardW / 2 + 24, cy + 16, c.lines, {
+        fontFamily: 'sans-serif', fontSize: '14px', color: '#e0f2f1', lineSpacing: 7,
+      }).setOrigin(0, 0.5).setScrollFactor(0).setDepth(d + 4);
+      nodes.push(box, pill, tStep, tIcon, tBody);
+    });
+
+    const closeBtn = addParchmentButton(this, width / 2, height - 114, 'GOT IT!', () => {
+      this.audio?.playUiClick();
+      for (const n of nodes) {
+        try { n?.destroy?.(); } catch (_) {}
+      }
+      closeBtn?.destroy?.();
+      this._modalOpen = false;
+      this._modalClosedAt = (this.time?.now || 0) + 180;
+    }, { scale: 1.85, depth: d + 5 });
+  }
+
   /** P2 Achievements & Personal Records modal on TitleScene. */
   _showAchievementsModal() {
+    if (this._modalOpen) return;
+    this._modalOpen = true;
     const { width, height } = this.scale;
     const save = this.registry.get('saveManager');
     const unlocked = new Set(save?.getAchievements?.() || []);
@@ -462,6 +683,8 @@ export default class TitleScene extends Phaser.Scene {
         try { n?.destroy?.(); } catch (_) {}
       }
       closeBtn?.destroy?.();
+      this._modalOpen = false;
+      this._modalClosedAt = (this.time?.now || 0) + 180;
     }, { scale: 1.8, depth: d + 3 });
   }
 }

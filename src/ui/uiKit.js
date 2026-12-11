@@ -525,7 +525,14 @@ export function addParchmentButton(scene, x, y, label, onClick, opts = {}) {
     depth: depth + 1,
     scrollFactor: scroll,
   });
-  return { bg, txt };
+  return {
+    bg,
+    txt,
+    destroy() {
+      bg?.destroy?.();
+      txt?.destroy?.();
+    },
+  };
 }
 
 /**

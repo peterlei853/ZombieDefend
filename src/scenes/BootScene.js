@@ -32,42 +32,61 @@ export default class BootScene extends Phaser.Scene {
     const height = this.scale?.height || 720;
     const cx = width / 2;
     const cy = height / 2;
-    const barW = 420;
-    const barH = 22;
+    const barW = 480;
+    const barH = 26;
 
-    const title = this.add.text(cx, cy - 46, 'ZOMBIE DEFEND', {
-      fontFamily: 'monospace, sans-serif',
-      fontSize: '28px',
-      fontStyle: 'bold',
-      color: '#f6e7c2',
-    }).setOrigin(0.5);
-
-    const track = this.add.rectangle(cx, cy, barW + 8, barH + 8, 0x18202c, 1);
-    track.setStrokeStyle(2, 0x8a7048);
-
-    const fill = this.add.rectangle(cx - barW / 2, cy, 2, barH, 0x4fc3f7, 1).setOrigin(0, 0.5);
-
-    const pctLabel = this.add.text(cx, cy + 32, 'LOADING 0%', {
-      fontFamily: 'monospace, sans-serif',
+    // School twilight backdrop inside Phaser canvas (backs up instant HTML #school-loader)
+    const sky = this.add.rectangle(cx, height * 0.34, width, height * 0.68, 0x16263b, 1);
+    const ground = this.add.rectangle(cx, height * 0.84, width, height * 0.32, 0x26382e, 1);
+    const card = this.add.rectangle(cx, cy, 560, 290, 0x0e1822, 0.94).setStrokeStyle(3, 0xffd54f);
+    const badge = this.add.text(cx, cy - 108, '🏫 SUNRISE HIGH SCHOOL · 晨光中學', {
+      fontFamily: 'sans-serif',
       fontSize: '15px',
-      color: '#9fb0c0',
+      fontStyle: 'bold',
+      color: '#ffe082',
     }).setOrigin(0.5);
+
+    const title = this.add.text(cx, cy - 58, 'ZombieDefend', {
+      fontFamily: 'monospace, sans-serif',
+      fontSize: '36px',
+      fontStyle: 'bold',
+      color: '#ffe082',
+    }).setOrigin(0.5);
+
+    const story = this.add.text(cx, cy - 20, '學生們守衛校門城牆，擊退喪屍大軍！', {
+      fontFamily: 'sans-serif',
+      fontSize: '14px',
+      color: '#cfd8dc',
+    }).setOrigin(0.5);
+
+    const track = this.add.rectangle(cx, cy + 28, barW + 8, barH + 8, 0x0a121b, 1);
+    track.setStrokeStyle(2.5, 0xffd54f);
+
+    const fill = this.add.rectangle(cx - barW / 2, cy + 28, 4, barH, 0x4fc3f7, 1).setOrigin(0, 0.5);
+
+    const pctLabel = this.add.text(cx, cy + 72, 'Loading... 0%', {
+      fontFamily: 'monospace, sans-serif',
+      fontSize: '17px',
+      fontStyle: 'bold',
+      color: '#80deea',
+    }).setOrigin(0.5);
+
+    const uiNodes = [sky, ground, card, badge, title, story, track, fill, pctLabel];
 
     let maxProgress = 0;
     const onProgress = (value) => {
       const clamped = Math.min(1, Math.max(0, Number(value) || 0));
       if (clamped > maxProgress) maxProgress = clamped;
-      fill.width = Math.max(2, Math.round(barW * maxProgress));
-      pctLabel.setText(`LOADING ${Math.round(maxProgress * 100)}%`);
+      const pct = Math.round(maxProgress * 100);
+      fill.width = Math.max(4, Math.round(barW * maxProgress));
+      pctLabel.setText(`Loading... ${pct}%`);
+      globalThis.window?.__ZD_LOADER?.setProgress?.(maxProgress, 'Loading...');
     };
 
     this.load.on('progress', onProgress);
     this.load.once('complete', () => {
       this.load.off('progress', onProgress);
-      title.destroy();
-      track.destroy();
-      fill.destroy();
-      pctLabel.destroy();
+      for (const n of uiNodes) n?.destroy?.();
     });
   }
 
@@ -75,6 +94,20 @@ export default class BootScene extends Phaser.Scene {
     createLibraryAnims(this);
     registerPlayerAnims(this);
     registerZombieAnims(this);
+
+    // Restore persisted user mute / volume settings onto Phaser sound manager
+    try {
+      const ls = globalThis.window?.localStorage;
+      if (ls && this.sound) {
+        const savedMute = ls.getItem('zd_audio_mute');
+        const savedVol = Number(ls.getItem('zd_audio_vol'));
+        if (savedMute === '1') this.sound.mute = true;
+        else if (savedMute === '0') this.sound.mute = false;
+        if (Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1) {
+          this.sound.volume = savedVol;
+        }
+      }
+    } catch (_) {}
 
     const authStub = {
       loggedIn: true,
@@ -102,6 +135,7 @@ export default class BootScene extends Phaser.Scene {
     // PIXELLAB_HOOK: GO! / Back! art keys. Gameplay owns the press.
     this.registry.set('goBackHudHook', GO_BACK_HUD_HOOK);
 
+    globalThis.window?.__ZD_LOADER?.hide?.();
     this.scene.start('TitleScene');
   }
 }
