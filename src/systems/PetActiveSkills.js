@@ -2,6 +2,7 @@ import { barricadeXAtY, depthFromY, grassYMax, grassYMin, HUD_DEPTH, layoutPx } 
 import { shakeCamera } from './ComboFeverHud.js';
 import { spawnHealCrossFx } from '../assets/pixellabImported.js';
 import { showDamageText } from '../ui/damageText.js';
+import { playElementReaction, playOverdriveSurge } from './ArcadeSynthSfx.js';
 
 /**
  * Autonomous, non-blocking Signature Active Skills for all 4 friendly pets.
@@ -123,6 +124,7 @@ function _spawnOverdriveBurst(scene, actor, lv) {
     showDamageText(scene, px, popY, `⚡ 超載 +${lv}! (+${pct}% DMG)`, '#ff80ab');
   }
   scene.audio?.playPetReviveReady?.();
+  playOverdriveSurge(scene, lv);
   shakeCamera(scene, 85, 0.004);
   _spawnSparks(scene, px, py - layoutPx(20), 12, [0xe040fb, 0xffeb3b, 0xffffff, 0xff80ab], layoutPx(66), depth + 2);
 
@@ -203,6 +205,11 @@ export function spawnWaterPetReactionFx(scene, x, y, roleId, chainTarget = null)
   const meta = WATER_REACTION_META[roleId];
   if (!meta || !scene || !Number.isFinite(x) || !Number.isFinite(y)) return;
   const depth = depthFromY(y, 22);
+  playElementReaction(scene, roleId);
+  if (roleId === 'phoenix') scene.audio?.playFeelFireHit?.();
+  else if (roleId === 'panda') scene.audio?.playPriorityAoeExplode?.('frost');
+  else if (roleId === 'lion') scene.audio?.playPriorityAoeExplode?.('lightning');
+  else scene.audio?.playFeelWaterHit?.();
   _spawnSparks(scene, x, y - layoutPx(14), 6, meta.sparks, layoutPx(46), depth + 1);
 
   if (scene.add?.circle && scene.tweens?.add) {
@@ -430,6 +437,7 @@ export function tickPetActiveSkill(scene, actor, dt, zombies, tier = 1, hypeMul 
   const odMul = 1 + 0.12 * (actor.overdriveLv || 0);
 
   actor.skillSeq = (actor.skillSeq || 0) + 1;
+  if (t >= 3) scene?.audio?.playUlt?.(roleId);
   const label = spec.names[t - 1] || spec.names[0];
   _spawnSkillCalloutPill(scene, px, py, label, spec, t);
 

@@ -83,6 +83,7 @@ import { PetEvolve, T2_COST, T3_COST } from '../systems/PetEvolve.js';
 import { PetDeployButton } from '../ui/PetDeployButton.js';
 import { WeaponHotbar } from '../ui/WeaponHotbar.js';
 import { ComboFeverHud } from '../systems/ComboFeverHud.js';
+import { playPauseToggle } from '../systems/ArcadeSynthSfx.js';
 import { achievementById, computeStageRank } from '../data/achievements.js';
 import { heroAttackPower, heroAttackSpeedMult, heroCritBonus, shopBonusWallHp } from '../data/shopList.js';
 import { separateFootprints } from '../systems/footprints.js';
@@ -222,6 +223,7 @@ export default class StageScene extends Phaser.Scene {
     this._paused = false;
     this._pauseNodes = [];
     this._stage2DeferredSpawns = [];
+    this._wallCrackPlayed = false;
     /** Opening tip swallows pathing until it is dismissed or the hold ends. */
     this._tipLocksMove = false;
     this._moveSuppressUntil = 0;
@@ -1586,7 +1588,10 @@ export default class StageScene extends Phaser.Scene {
     if (next === this._paused) return;
     this._paused = next;
     if (next) {
-      if (!opts.silent) this.audio?.playUiClick?.();
+      if (!opts.silent) {
+        this.audio?.playUiClick?.();
+        playPauseToggle(this, true);
+      }
       this.tweens?.pauseAll?.();
       this.anims?.pauseAll?.();
       if (this.time) this.time.paused = true;
@@ -1608,7 +1613,10 @@ export default class StageScene extends Phaser.Scene {
         this.audio?._bgm?.resume?.();
       } catch (_) {}
       this._pauseBtnTxt?.setText?.('⏸ PAUSE');
-      if (!opts.silent) this.audio?.playUiClick?.();
+      if (!opts.silent) {
+        this.audio?.playUiClick?.();
+        playPauseToggle(this, false);
+      }
     }
   }
 
@@ -2222,6 +2230,10 @@ export default class StageScene extends Phaser.Scene {
   _noteWallDanger() {
     if (!this._narrationLive || !this.barricade) return;
     if (!wallInDanger(this.barricade.hp, this.barricade.maxHp)) return;
+    if (!this._wallCrackPlayed) {
+      this._wallCrackPlayed = true;
+      this.audio?.playFenceCrack?.();
+    }
     this._narration?.once('wall', NARRATION.wall);
   }
 
@@ -2794,6 +2806,7 @@ export default class StageScene extends Phaser.Scene {
   _onLose() {
     if (this.ended) return;
     this.ended = true;
+    this.audio?.playFenceBreak?.();
     this.audio?.playGameOver();
     // Failed attempt does not keep kill gold. The next run starts at the
     // purse this attempt was given (0 from Boot, or Shop gold after a win).

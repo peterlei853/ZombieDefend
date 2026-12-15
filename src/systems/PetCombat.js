@@ -4,6 +4,7 @@ import { spawnHealCrossFx } from '../assets/pixellabImported.js';
 import { beginHitstop } from './combatJuice.js';
 import { pickPetCombatTarget } from './petTarget.js';
 import { PET_ACTIVE_SKILL_SPECS, spawnWaterPetReactionFx, tickPetActiveSkill } from './PetActiveSkills.js';
+import { playOverdriveSurge, playWaterHype } from './ArcadeSynthSfx.js';
 import { UltCutscene } from './UltCutscene.js';
 import { PET_ELEMENT_TINT, PET_LINEUP, petLineupSlots, petSleepDepth } from '../assets/petLineup.js';
 import { petSkillKey, petSkillSpec } from '../assets/petSkills.js';
@@ -679,6 +680,9 @@ export class PetCombat {
     const nameZh = petNamesZh[actor.role?.id] || actor.role?.id || '戰寵';
     const callout = tier >= 3 ? `★★★ ${nameZh} 古神獸完全體!!` : `★★ ${nameZh} 覺醒進化!!`;
     showDamageText(scene, px, py - layoutPx(64), callout, tier >= 3 ? '#ffeb3b' : '#80deea');
+    scene.audio?.playPetEvolve?.();
+    if (tier >= 3) scene.audio?.playUlt?.(actor.role?.id);
+    playOverdriveSurge(scene, tier + 1);
     scene.cameras?.main?.shake?.(tier >= 3 ? 190 : 120, tier >= 3 ? 0.01 : 0.006);
     // Crisp non-blocking top evolution banner positioned cleanly below Boss bar / HUD!
     if (scene.add?.text && scene.tweens?.add) {
@@ -2752,6 +2756,8 @@ export class PetCombat {
       actor.hypeSeq = (actor.hypeSeq || 0) + 1;
       this._syncBars(actor);
       this.scene?.unlockAchievement?.('best-buddies');
+      this.scene?.audio?.playUiHeal?.();
+      playWaterHype(this.scene);
       const fxDepth = depthFromY(actor.sprite.y, 14);
       spawnHealCrossFx(this.scene, px, actor.sprite.y - layoutPx(24), fxDepth);
       showDamageText(this.scene, px, actor.sprite.y - layoutPx(50), `💧 好爽! +${heal} ⚡HYPE!`, '#40e0ff');

@@ -1,6 +1,7 @@
 import { GAME_HEIGHT, GAME_WIDTH } from '../data/waves.js';
 import { PIXELLAB_KEYS } from '../assets/pixellabImported.js';
 import { HUD_DEPTH } from './DepthView.js';
+import { playBossAlarmSiren, playComboChime, playFeverFanfare } from './ArcadeSynthSfx.js';
 
 /**
  * Trigger a safe, punchy camera shake without throwing in headless tests.
@@ -170,11 +171,15 @@ export class ComboFeverHud {
   recordKills(count = 1) {
     const n = Math.max(0, Math.floor(Number(count) || 0));
     if (n <= 0) return;
+    const prevBand = Math.floor(this.combo / 5);
     this.totalKills += n;
     this.combo += n;
     if (this.combo > this.maxCombo) this.maxCombo = this.combo;
     this._comboTimerMs = 3200;
     this.addFever(n * 7);
+    if (Math.floor(this.combo / 5) > prevBand) {
+      playComboChime(this.scene, this.combo);
+    }
     if (this.combo >= 15) {
       this.scene?.unlockAchievement?.('combo-master');
     }
@@ -195,6 +200,7 @@ export class ComboFeverHud {
       this.feverLeftMs = 8000;
       shakeCamera(this.scene, 200, 0.012);
       this.scene?.audio?.playUiWave?.();
+      playFeverFanfare(this.scene);
       this.scene?.unlockAchievement?.('fever-star');
       this._showNeonFeverToast();
     }
@@ -260,6 +266,7 @@ export class ComboFeverHud {
     const scene = this.scene;
     if (!scene?.add?.rectangle || !scene.tweens?.add) return;
     shakeCamera(scene, 240, 0.013);
+    playBossAlarmSiren(scene);
     const border = scene.add
       .rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH - 6, GAME_HEIGHT - 6, 0xff1744, 0.08)
       .setStrokeStyle(8, 0xff1744, 0.9)

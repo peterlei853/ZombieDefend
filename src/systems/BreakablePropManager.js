@@ -9,6 +9,7 @@ import {
 import { playLibraryFx } from '../assets/libraryAssets.js';
 import { beginHitlag, spawnFragments } from './combatJuice.js';
 import { shakeCamera } from './ComboFeverHud.js';
+import { playBarrelSubPunch } from './ArcadeSynthSfx.js';
 import { showDamageText } from '../ui/damageText.js';
 import {
   BreakableProp,
@@ -247,6 +248,7 @@ export class BreakablePropManager {
     showDamageText(scene, x, centerY - layoutPx(28), 'BOOM!!', '#ffca28');
     scene.audio?.playPriorityAoeExplode?.('flame');
     scene.audio?.playEnemyCue?.('exploder', 'skill-explode');
+    playBarrelSubPunch(scene);
 
     // Dual layered catalog explosion VFX — kept slightly translucent & below same-lane foreground pets
     // so huge fiery blasts illuminate combat without burying melee pets & hit sparks!

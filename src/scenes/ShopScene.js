@@ -3,6 +3,7 @@
  * Receives { stage, gold, characterId, ownedWeapons, ownedPets, upgrades, perks } from StageScene.
  */
 import { preloadGameAudio, SoundManager } from '../systems/SoundManager.js';
+import { playShopDeny, playShopPurchase } from '../systems/ArcadeSynthSfx.js';
 import { FONT_HUD, addKitText, addParchmentButton } from '../ui/uiKit.js';
 import {
   HERO_ASPEED_ID,
@@ -553,6 +554,7 @@ export default class ShopScene extends Phaser.Scene {
   _press(kind, id) {
     this.audio?.playUiClick();
     if (kind === 'upgrade' && id === PET_HP_UPGRADE_ID && this.ownedPets.length === 0) {
+      playShopDeny(this);
       this.statusLabel?.setText?.('⚠ 請先從右欄招募至少 1 隻戰寵！');
       return;
     }
@@ -569,9 +571,11 @@ export default class ShopScene extends Phaser.Scene {
   _showResult(result) {
     if (!this.statusLabel?.setText) return;
     if (result?.ok) {
+      playShopPurchase(this);
       this.statusLabel.setText('✅ 購買成功！');
       return;
     }
+    playShopDeny(this);
     if (result?.reason === 'gold') this.statusLabel.setText('❌ 金幣不足');
     else if (result?.reason === 'owned') this.statusLabel.setText('已擁有');
     else if (result?.reason === 'max') this.statusLabel.setText('已達最高等級');
