@@ -1,4 +1,5 @@
 import { enemySfxClips, enemySfxKey } from '../data/enemyShowcase.js';
+import { getAudioSettings, isAudioMuted } from './AudioSettings.js';
 import {
   PET_UI_SFX,
   gameplaySfxClips,
@@ -1217,9 +1218,25 @@ export class SoundManager {
     return Date.now();
   }
 
+  /** Called whenever AudioSettings mute/volume changes so deferred BGM starts cleanly on unmute. */
+  onAudioSettingsChanged({ paused = false } = {}) {
+    if (this._disposed) return;
+    const { muted } = getAudioSettings();
+    if (muted || paused) return;
+    if (this._bgmAllowed && this._bgmKey) {
+      if (this._bgm && this._bgm.isPaused) {
+        try {
+          this._bgm.resume?.();
+        } catch (_) {}
+      } else if (!this._bgm || !this._bgm.isPlaying) {
+        this.startBgm(this._bgmKey);
+      }
+    }
+  }
+
   _sound() {
     const sound = this.scene?.sound;
-    if (!sound || sound.mute) return null;
+    if (!sound || isAudioMuted(sound)) return null;
     return sound;
   }
 

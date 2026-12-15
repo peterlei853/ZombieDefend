@@ -84,6 +84,12 @@ import { PetDeployButton } from '../ui/PetDeployButton.js';
 import { WeaponHotbar } from '../ui/WeaponHotbar.js';
 import { ComboFeverHud } from '../systems/ComboFeverHud.js';
 import { playPauseToggle } from '../systems/ArcadeSynthSfx.js';
+import {
+  adjustAudioVolume,
+  applyAudioSettingsToScene,
+  getAudioSettings,
+  toggleAudioMute,
+} from '../systems/AudioSettings.js';
 import { achievementById, computeStageRank } from '../data/achievements.js';
 import { heroAttackPower, heroAttackSpeedMult, heroCritBonus, shopBonusWallHp } from '../data/shopList.js';
 import { separateFootprints } from '../systems/footprints.js';
@@ -340,13 +346,18 @@ export default class StageScene extends Phaser.Scene {
       this._cycleKey.on('down', onCycleDown);
       boundKeys.push([this._cycleKey, onCycleDown]);
 
-      // P0: P and Esc keys toggle Pause Menu cleanly
+      // P0: P and Esc keys toggle Pause Menu cleanly; M toggles Mute everywhere (active & paused!)
       const pauseKeyP = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
       const pauseKeyEsc = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
       const onPauseToggle = () => this._togglePause();
       pauseKeyP.on('down', onPauseToggle);
       pauseKeyEsc.on('down', onPauseToggle);
       boundKeys.push([pauseKeyP, onPauseToggle], [pauseKeyEsc, onPauseToggle]);
+
+      const muteKeyM = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
+      const onMuteKey = () => this._toggleMute();
+      muteKeyM.on('down', onMuteKey);
+      boundKeys.push([muteKeyM, onMuteKey]);
 
       // Number keys 1–6 select each weapon slot directly on the horizontal hotbar
       const numCodes = [
@@ -445,6 +456,7 @@ export default class StageScene extends Phaser.Scene {
       this.defenders?.destroy();
       this.defenders = null;
     });
+    applyAudioSettingsToScene(this, { resumeContext: false });
     this.audio.startStageBgm();
 
     // Story barks stay off the feel booth and the solo enemy arena.
@@ -1425,17 +1437,18 @@ export default class StageScene extends Phaser.Scene {
       .rectangle(1244, barY + 2, 34, 26, 0x162436, 0.92)
       .setStrokeStyle(1.5, 0x80deea, 0.9)
       .setScrollFactor(0)
-      .setDepth(d + 20)
+      .setDepth(d + 145)
       .setInteractive({ useHandCursor: true });
+    const initialMuted = getAudioSettings().muted;
     this._hudMuteTxt = this.add
-      .text(1244, barY + 2, this.sound?.mute ? '🔇' : '🔊', {
+      .text(1244, barY + 2, initialMuted ? '🔇' : '🔊', {
         fontFamily: 'sans-serif',
         fontSize: '14px',
         color: '#ffffff',
       })
       .setOrigin(0.5)
       .setScrollFactor(0)
-      .setDepth(d + 21);
+      .setDepth(d + 146);
     muteBg.on('pointerdown', () => this._toggleMute());
 
     // Water Cannon Charge Gauge (L1 / L2 / L3) beside Wall HP bar
@@ -1541,36 +1554,24 @@ export default class StageScene extends Phaser.Scene {
     }
   }
 
-  /** Toggle audio mute cleanly and persist to localStorage. */
+  /** Toggle audio mute cleanly in ONE action via canonical AudioSettings store. */
   _toggleMute() {
-    if (!this.sound) return;
-    this.sound.mute = !this.sound.mute;
-    try {
-      globalThis.window?.localStorage?.setItem('zd_audio_mute', this.sound.mute ? '1' : '0');
-    } catch (_) {}
+    toggleAudioMute(this, { paused: this._paused });
     this._syncAudioButtons();
   }
 
-  /** Adjust master volume in 10% increments (0..1) and persist. */
+  /** Adjust master volume in 10% increments (0..1) in BOTH muted and unmuted states; + auto-unmutes! */
   _adjustVolume(delta) {
-    if (!this.sound) return;
-    const cur = Number.isFinite(this.sound.volume) ? this.sound.volume : 1;
-    const next = Math.round(Math.max(0, Math.min(1, cur + delta)) * 10) / 10;
-    this.sound.volume = next;
-    if (next > 0 && this.sound.mute) this.sound.mute = false;
-    try {
-      globalThis.window?.localStorage?.setItem('zd_audio_vol', String(next));
-      globalThis.window?.localStorage?.setItem('zd_audio_mute', this.sound.mute ? '1' : '0');
-    } catch (_) {}
+    adjustAudioVolume(this, delta, { paused: this._paused });
     this._syncAudioButtons();
   }
 
   _syncAudioButtons() {
-    const muted = !!this.sound?.mute;
-    const volPct = Math.round((Number.isFinite(this.sound?.volume) ? this.sound.volume : 1) * 100);
+    const { muted, volumePct } = getAudioSettings();
     this._hudMuteTxt?.setText?.(muted ? '🔇' : '🔊');
-    this._pauseMuteTxt?.setText?.(muted ? '🔇 MUTED（已靜音）' : '🔊 SOUND ON（音效開啟）');
-    this._pauseVolTxt?.setText?.(`音量 VOLUME：${volPct}%`);
+    this._pauseMuteTxt?.setText?.(muted ? '🔇 MUTED（已靜音） [M]' : '🔊 SOUND ON（音效開啟） [M]');
+    this._pauseMuteTxt?.setColor?.(muted ? '#ff8a80' : '#a5d6a7');
+    this._pauseVolTxt?.setText?.(`音量 VOLUME：${volumePct}%`);
   }
 
   _togglePause() {
@@ -1613,6 +1614,8 @@ export default class StageScene extends Phaser.Scene {
         this.audio?._bgm?.resume?.();
       } catch (_) {}
       this._pauseBtnTxt?.setText?.('⏸ PAUSE');
+      applyAudioSettingsToScene(this, { paused: false });
+      this._syncAudioButtons();
       if (!opts.silent) {
         this.audio?.playUiClick?.();
         playPauseToggle(this, false);

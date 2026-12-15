@@ -7,12 +7,15 @@
  * - Built-in per-cue cooldowns keep rapid kills / multi-hits clean and punchy.
  */
 
+import { getAudioSettings, isAudioMuted } from './AudioSettings.js';
+
 const _lastPlayed = new Map();
 
 function getAudioEnv(scene) {
   const sound = scene?.sound;
-  if (!sound || sound.mute) return null;
-  const master = Number.isFinite(sound.volume) ? Math.max(0, Math.min(1, sound.volume)) : 1;
+  if (!sound || isAudioMuted(sound)) return null;
+  const { volume } = getAudioSettings();
+  const master = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
   if (!(master > 0)) return null;
   const ctx = sound.context;
   if (!ctx || typeof ctx.createOscillator !== 'function' || typeof ctx.createGain !== 'function') {

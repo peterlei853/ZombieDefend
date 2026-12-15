@@ -5,6 +5,7 @@ import { preloadPixellabAssets } from '../assets/pixellabImported.js';
 import { SaveManager } from '../data/SaveManager.js';
 import { spriteKeyForPet } from '../data/petSelectRoster.js';
 import { preloadGameAudio } from '../systems/SoundManager.js';
+import { applyAudioSettingsToScene, loadAudioSettings } from '../systems/AudioSettings.js';
 import { GO_BACK_HUD_HOOK } from '../ui/goBackHudHook.js';
 
 /**
@@ -95,19 +96,9 @@ export default class BootScene extends Phaser.Scene {
     registerPlayerAnims(this);
     registerZombieAnims(this);
 
-    // Restore persisted user mute / volume settings onto Phaser sound manager
-    try {
-      const ls = globalThis.window?.localStorage;
-      if (ls && this.sound) {
-        const savedMute = ls.getItem('zd_audio_mute');
-        const savedVol = Number(ls.getItem('zd_audio_vol'));
-        if (savedMute === '1') this.sound.mute = true;
-        else if (savedMute === '0') this.sound.mute = false;
-        if (Number.isFinite(savedVol) && savedVol >= 0 && savedVol <= 1) {
-          this.sound.volume = savedVol;
-        }
-      }
-    } catch (_) {}
+    // Restore persisted user mute / volume settings cleanly via canonical AudioSettings store
+    loadAudioSettings();
+    applyAudioSettingsToScene(this, { resumeContext: false });
 
     const authStub = {
       loggedIn: true,

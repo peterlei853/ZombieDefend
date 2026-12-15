@@ -3,6 +3,12 @@ import { DISASTER_SEEN_KEY, NARRATION } from '../data/narrationCopy.js';
 import { PLAYABLE_STAGE_CAP, STAGE_COUNT, stageFromQuery } from '../data/stageRoster.js';
 import { titleStageButtonFrames } from './titleStageButtons.js';
 import { SoundManager } from '../systems/SoundManager.js';
+import {
+  adjustAudioVolume,
+  applyAudioSettingsToScene,
+  getAudioSettings,
+  toggleAudioMute,
+} from '../systems/AudioSettings.js';
 import { ACHIEVEMENTS } from '../data/achievements.js';
 import { createLibraryAnims } from '../assets/libraryAssets.js';
 import { createNarrationToast } from '../ui/NarrationToast.js';
@@ -453,7 +459,19 @@ export default class TitleScene extends Phaser.Scene {
       this.audio?.dispose({ keepBgm: this._keepMenuBgm });
       this.audio = null;
     });
+    applyAudioSettingsToScene(this, { resumeContext: false });
     this.audio.startTitleBgm();
+
+    // Visible Start Screen Audio Control Bar (SOUND ON / MUTED + Volume - / % / +) + M hotkey
+    this._installTitleAudioControls(width);
+    const onMuteKey = () => {
+      toggleAudioMute(this);
+      this._syncTitleAudioControls();
+    };
+    this.input.keyboard?.on('keydown-M', onMuteKey);
+    this.events.once('shutdown', () => {
+      this.input.keyboard?.off?.('keydown-M', onMuteKey);
+    });
 
     // Disaster once per page load. After the last playable stage the shop
     // sends nightClose, so the return home does not repeat the opening line.
@@ -481,6 +499,115 @@ export default class TitleScene extends Phaser.Scene {
     }
 
     void btn;
+  }
+
+  /**
+   * Top-right visible Audio Control Bar on the Start Screen:
+   * shows SOUND ON / MUTED status + instant volume -/+ controls without entering a stage.
+   */
+  _installTitleAudioControls(width) {
+    if (!this.add?.rectangle || !this.add?.text) return;
+    const barW = 326;
+    const barH = 38;
+    const cx = width - 20 - barW / 2;
+    const cy = 32;
+    const d = 18;
+
+    this.add
+      .rectangle(cx, cy, barW, barH, 0x0b1522, 0.92)
+      .setStrokeStyle(1.8, 0x4fc3f7, 0.88)
+      .setScrollFactor(0)
+      .setDepth(d);
+
+    const muteBtnW = 148;
+    const muteBtnX = cx - barW / 2 + 8 + muteBtnW / 2;
+    this._titleMuteBg = this.add
+      .rectangle(muteBtnX, cy, muteBtnW, 28, 0x162b3a, 0.96)
+      .setStrokeStyle(1.5, 0xffd54f, 0.95)
+      .setScrollFactor(0)
+      .setDepth(d + 1)
+      .setInteractive({ useHandCursor: true });
+    this._titleMuteTxt = this.add
+      .text(muteBtnX, cy, '', {
+        fontFamily: 'sans-serif',
+        fontSize: '13px',
+        color: '#ffe082',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    this._titleMuteBg.on('pointerdown', () => {
+      toggleAudioMute(this);
+      this._syncTitleAudioControls();
+    });
+
+    const volDownX = cx + 26;
+    const volPctX = cx + 78;
+    const volUpX = cx + 130;
+
+    const volDownBg = this.add
+      .rectangle(volDownX, cy, 32, 26, 0x182534, 0.96)
+      .setStrokeStyle(1.5, 0x80deea, 0.95)
+      .setScrollFactor(0)
+      .setDepth(d + 1)
+      .setInteractive({ useHandCursor: true });
+    this.add
+      .text(volDownX, cy, '−', {
+        fontFamily: 'sans-serif',
+        fontSize: '18px',
+        color: '#80deea',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    volDownBg.on('pointerdown', () => {
+      adjustAudioVolume(this, -0.1);
+      this._syncTitleAudioControls();
+    });
+
+    this._titleVolTxt = this.add
+      .text(volPctX, cy, '', {
+        fontFamily: 'monospace, sans-serif',
+        fontSize: '13px',
+        color: '#e0f2f1',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+
+    const volUpBg = this.add
+      .rectangle(volUpX, cy, 32, 26, 0x182534, 0.96)
+      .setStrokeStyle(1.5, 0x80deea, 0.95)
+      .setScrollFactor(0)
+      .setDepth(d + 1)
+      .setInteractive({ useHandCursor: true });
+    this.add
+      .text(volUpX, cy, '+', {
+        fontFamily: 'sans-serif',
+        fontSize: '18px',
+        color: '#80deea',
+        fontStyle: 'bold',
+      })
+      .setOrigin(0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 2);
+    volUpBg.on('pointerdown', () => {
+      adjustAudioVolume(this, 0.1);
+      this._syncTitleAudioControls();
+    });
+
+    this._syncTitleAudioControls();
+  }
+
+  _syncTitleAudioControls() {
+    const { muted, volumePct } = getAudioSettings();
+    this._titleMuteTxt?.setText?.(muted ? '🔇 MUTED [M]' : '🔊 SOUND ON [M]');
+    this._titleMuteTxt?.setColor?.(muted ? '#ff8a80' : '#a5d6a7');
+    this._titleMuteBg?.setStrokeStyle?.(1.5, muted ? 0xff8a80 : 0x69f0ae, 0.95);
+    this._titleVolTxt?.setText?.(`${volumePct}%`);
   }
 
   /**

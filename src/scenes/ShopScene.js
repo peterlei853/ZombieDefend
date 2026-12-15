@@ -4,6 +4,7 @@
  */
 import { preloadGameAudio, SoundManager } from '../systems/SoundManager.js';
 import { playShopDeny, playShopPurchase } from '../systems/ArcadeSynthSfx.js';
+import { applyAudioSettingsToScene, toggleAudioMute } from '../systems/AudioSettings.js';
 import { FONT_HUD, addKitText, addParchmentButton } from '../ui/uiKit.js';
 import {
   HERO_ASPEED_ID,
@@ -403,10 +404,14 @@ export default class ShopScene extends Phaser.Scene {
     this._refreshRows();
 
     this.audio = new SoundManager(this);
+    const onMuteKey = () => toggleAudioMute(this);
+    this.input.keyboard?.on('keydown-M', onMuteKey);
     this.events.once('shutdown', () => {
+      this.input.keyboard?.off?.('keydown-M', onMuteKey);
       this.audio?.dispose();
       this.audio = null;
     });
+    applyAudioSettingsToScene(this, { resumeContext: false });
     this.audio.startShopBgm();
     this.audio.playUiShop();
 
