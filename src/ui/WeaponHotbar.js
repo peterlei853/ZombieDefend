@@ -6,7 +6,7 @@ const SHORT_NAMES = {
   water: 'WATER',
   sling: 'SLING',
   bubble: 'BUBBLE',
-  lightning: 'ZAP',
+  lightning: 'LIGHTNING',
   frost: 'FROST',
   flame: 'FLAME',
 };
@@ -100,7 +100,7 @@ export class WeaponHotbar {
       const label = scene.add
         .text(x, y + slotH / 2 - 4, lv > 0 ? `${shortName} +${lv}` : shortName, {
           fontFamily: 'monospace',
-          fontSize: '11px',
+          fontSize: shortName.length >= 8 ? '10px' : '11px',
           color: '#eceff1',
           fontStyle: 'bold',
         })
@@ -148,14 +148,14 @@ export class WeaponHotbar {
         s.icon?.setAlpha?.(1);
         s.label?.setAlpha?.(1);
         s.badge?.setAlpha?.(1);
-        s.stateTxt?.setText?.('MAIN').setColor('#81d4fa');
+        s.stateTxt?.setText?.('MAIN蓄力').setColor('#81d4fa');
       } else if (isActiveSub) {
         s.bg.setFillStyle(0x2b2410, 0.96);
         s.bg.setStrokeStyle(3, 0xffe066, 1);
         s.icon?.setAlpha?.(1);
         s.label?.setAlpha?.(1);
         s.badge?.setAlpha?.(1);
-        s.stateTxt?.setText?.('SUB').setColor('#ffe066');
+        s.stateTxt?.setText?.('SUB自動').setColor('#ffe066');
       } else {
         s.bg.setFillStyle(0x13202c, 0.88);
         s.bg.setStrokeStyle(1.5, 0x607d8b, 0.85);

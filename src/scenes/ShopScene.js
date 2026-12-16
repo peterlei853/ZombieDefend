@@ -36,12 +36,21 @@ import { perkById, rollPerkChoices } from '../data/roguelikePerks.js';
 export { SHOP_UPGRADE_COST, SHOP_WEAPON_COST, shopOffersNext };
 
 const WEAPON_TAG_ZH = {
-  water: '主武蓄力巨浪・奶寵',
-  sling: '重石高擊退・碎冰2×',
-  bubble: '分裂清群・蒸氣爆破',
-  lightning: '連鎖電漿・感電4跳',
-  frost: '寒冰定身・控場核心',
-  flame: '烈焰持續灼燒・清海',
+  water: '主武蓄力巨浪・穿盾奶寵',
+  sling: '高速重石擊退・碎冰2×暴擊',
+  bubble: '母泡分裂3彈・遇火蒸氣爆破',
+  lightning: '極速電漿3連跳・遇水感電5跳',
+  frost: '寒冰定身0.9s・控場斷招核心',
+  flame: '廣角噴火5段/秒＋持續灼燒火海',
+};
+
+const WEAPON_FIRE_MS = {
+  water: 680,
+  sling: 420,
+  bubble: 900,
+  frost: 560,
+  lightning: 340,
+  flame: 200,
 };
 
 export default class ShopScene extends Phaser.Scene {
@@ -594,12 +603,22 @@ export default class ShopScene extends Phaser.Scene {
     const spdPct = Math.round(heroAttackSpeedMult(this.upgrades) * 100);
     this.summaryLabel?.setText?.(`主角攻 ${atk}  |  暴擊 ${critPct}%  |  攻速＆集氣 ${spdPct}%  |  出戰寵物 ${this.ownedPets.length}/4`);
 
+    const spdMult = heroAttackSpeedMult(this.upgrades);
     for (const row of this.weaponRows) {
       const owned = this.ownedWeapons.includes(row.id);
       const cost = weaponBuyCost(row.id);
       const canBuy = !owned && this.gold >= cost;
       const dmg = weaponDamageFromHero(row.id, this.upgrades);
-      row.dmgTxt?.setText?.(`目前每發傷害：${dmg}`);
+      const fireMs = (WEAPON_FIRE_MS[row.id] || 500) / spdMult;
+      const shotsPerSec = 1000 / fireMs;
+      const dps = Math.max(1, Math.round(dmg * shotsPerSec));
+      const dpsLine =
+        row.id === 'flame'
+          ? `噴射 ${dmg}×${shotsPerSec.toFixed(1)}/秒 ｜ ${dps}+灼燒 DPS`
+          : row.id === 'water'
+          ? `單發 ${dmg} ｜ ${dps} DPS（蓄力巨浪破招）`
+          : `單發 ${dmg} ｜ ${dps} DPS（${shotsPerSec.toFixed(1)}發/秒）`;
+      row.dmgTxt?.setText?.(dpsLine);
       row.ownTxt?.setText?.(owned ? '✅ 已擁有' : `${cost}G`);
       row.ownTxt?.setColor?.(owned ? '#a5d6a7' : canBuy ? '#ffd54f' : '#ff8a80');
       row.buyBtn?.bg?.setAlpha?.(owned ? 0.28 : canBuy ? 1 : 0.48);
@@ -619,7 +638,9 @@ export default class ShopScene extends Phaser.Scene {
       else if (row.id === WALL_HP_ID) statStr = `LV ${lv}（+${lv * WALL_HP_STEP} 城牆血）`;
       else if (row.id === PET_HP_UPGRADE_ID) {
         statStr = lockedNoPets ? '⚠ 需先招募戰寵 (0/4)' : `LV ${lv}（+${lv * PET_HP_UPGRADE_STEP} 寵物血）`;
-      } else if (row.id === WALL_REPAIR_ID) statStr = `LV ${lv}（+${lv * WALL_REPAIR_STEP} 裝甲盾）`;
+      } else if (row.id === WALL_REPAIR_ID) {
+        statStr = `LV ${lv}（+${lv * 260} 回充藍盾 / -${Math.min(45, lv * 6)}%傷）`;
+      }
       row.valTxt?.setText?.(statStr);
       row.valTxt?.setColor?.(lockedNoPets ? '#ffab91' : '#ffe082');
       row.costTxt?.setText?.(maxed ? 'MAX' : `${cost}G`);

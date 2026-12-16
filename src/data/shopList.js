@@ -117,11 +117,11 @@ export const STAT_SHOP_OFFERS = Object.freeze([
   },
   {
     id: WALL_REPAIR_ID,
-    titleEn: 'WALL REPAIR',
-    titleZh: '城牆修復＆裝甲補強',
-    descZh: `修復城牆並永久額外獲得 +${WALL_REPAIR_STEP} 強化血量`,
-    color: 0xec407a,
-    accent: '#f48fb1',
+    titleEn: 'AEGIS SHIELD',
+    titleZh: '校門能量護盾',
+    descZh: '每關附帶 +260 自動回充藍盾，城牆受擊減傷 +6%/級',
+    color: 0x29b6f6,
+    accent: '#81d4fa',
     maxLv: 10,
   },
 ]);
@@ -192,11 +192,28 @@ export function heroAttackSpeedMult(upgrades = {}) {
   return 1 + lv * HERO_ASPEED_STEP;
 }
 
-/** Total bonus Barricade HP from Shop `wallHp` + `wallRepair` items. */
+/** Total bonus Barricade Max HP from Shop `wallHp` item (`+300` per rank). */
 export function shopBonusWallHp(upgrades = {}) {
   const wallLv = Math.max(0, Math.floor(Number(upgrades?.[WALL_HP_ID]) || 0));
+  return wallLv * WALL_HP_STEP;
+}
+
+/** Regenerating Aegis Energy Shield capacity from Shop `wallRepair` (`+260` per rank). */
+export function shopAegisShieldMax(upgrades = {}) {
   const repLv = Math.max(0, Math.floor(Number(upgrades?.[WALL_REPAIR_ID]) || 0));
-  return wallLv * WALL_HP_STEP + repLv * WALL_REPAIR_STEP;
+  return repLv * 260;
+}
+
+/** Aegis Shield passive recharge rate per second (`12 * lv` shield/s after 3.5s out of combat). */
+export function shopAegisRegenPerSec(upgrades = {}) {
+  const repLv = Math.max(0, Math.floor(Number(upgrades?.[WALL_REPAIR_ID]) || 0));
+  return repLv * 12;
+}
+
+/** Barricade incoming damage multiplier from Aegis Shield armor plating (`-6%` per rank, up to `-45%`). */
+export function shopWallDamageMult(upgrades = {}) {
+  const repLv = Math.max(0, Math.floor(Number(upgrades?.[WALL_REPAIR_ID]) || 0));
+  return Math.max(0.55, 1 - repLv * 0.06);
 }
 
 /** Weapon damage computed strictly as a % of Hero Attack Power. */

@@ -170,6 +170,7 @@ export class Zombie {
 
     registerZombieAnims(scene);
     const catalogSkin = zombieSkinDef(cfg.skin);
+    this.skinId = typeof cfg.skin === 'string' ? cfg.skin : (catalogSkin?.id || null);
     this.skin = cfg.skin
       ? resolveSpawnSkin(scene, cfg.skin, this.variant)
       : takeZombieSkin(this.variant);

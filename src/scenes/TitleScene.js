@@ -60,17 +60,23 @@ export default class TitleScene extends Phaser.Scene {
       this.add.rectangle(width / 2, height / 2, width, height, 0x0f1a28).setDepth(1);
     }
 
-    // School Gate archway + unified "ZombieDefend" top banner + story line
+    // Framed Sunrise High School Crest Plaque (no floating mid-air brown pillars!) + single "ZombieDefend" title
     const schoolBannerGfx = this.add.graphics().setDepth(1.6);
-    schoolBannerGfx.fillStyle(0x5d4037, 0.92);
-    schoolBannerGfx.fillRect(width / 2 - 280, 150, 26, 130);
-    schoolBannerGfx.fillRect(width / 2 + 254, 150, 26, 130);
-    schoolBannerGfx.fillStyle(0x1b3b2c, 0.94);
-    schoolBannerGfx.fillRect(width / 2 - 260, 154, 520, 32);
-    schoolBannerGfx.lineStyle(2, 0xffd54f, 0.95);
-    schoolBannerGfx.strokeRect(width / 2 - 260, 154, 520, 32);
+    schoolBannerGfx.fillStyle(0x0c1e17, 0.95);
+    schoolBannerGfx.fillRect(width / 2 - 266, 151, 532, 36);
+    schoolBannerGfx.lineStyle(2.5, 0xffd54f, 0.96);
+    schoolBannerGfx.strokeRect(width / 2 - 266, 151, 532, 36);
+    schoolBannerGfx.fillStyle(0xffd54f, 0.95);
+    for (const [rx, ry] of [
+      [width / 2 - 258, 159],
+      [width / 2 + 258, 159],
+      [width / 2 - 258, 179],
+      [width / 2 + 258, 179],
+    ]) {
+      schoolBannerGfx.fillCircle(rx, ry, 3);
+    }
 
-    this.add
+    const mainTitleTxt = this.add
       .text(width / 2, 68, 'ZombieDefend', {
         fontFamily: 'monospace, sans-serif',
         fontSize: '58px',
@@ -128,39 +134,47 @@ export default class TitleScene extends Phaser.Scene {
     const cardY = Math.round(height * 0.65);
     addKitImage(this, width / 2, cardY, UI.dialog, { depth: 2 });
 
-    // Dialog header is navy; the body is parchment.
-    const titleLogo = addKitText(this, width / 2, cardY - 72, 'ZombieDefend', {
+    // Dialog header is navy; replace duplicate game title with crisp stage-select header!
+    addKitText(this, width / 2, cardY - 72, 'SELECT STAGE', {
       font: FONT_HUD,
-      size: 32,
+      size: 26,
       depth: 4,
     });
 
-    // Live animated Student Hero + all 4 cute baby pets standing in front of the school gate!
+    // Live animated Student Hero + all 4 cute baby pets cleanly spaced on the left campus lawn
+    // (zero pet-on-head stacking, zero overlap with HOW TO PLAY or BADGES!)
     if (this.textures.exists('player-girl-idle') && this.add?.sprite) {
-      const heroShadow = this.add.ellipse(215, 558, 76, 20, 0x000000, 0.42).setDepth(3);
+      const heroShadow = this.add.ellipse(196, 558, 76, 20, 0x000000, 0.42).setDepth(3);
       const heroSpr = this.add
-        .sprite(215, 560, 'player-girl-idle', 0)
+        .sprite(196, 560, 'player-girl-idle', 0)
         .setOrigin(0.5, 1)
         .setScale(2.1)
         .setFlipX(true)
-        .setDepth(4);
+        .setDepth(4.2);
       if (this.anims?.exists?.('player-girl-idle')) heroSpr.play('player-girl-idle');
       this.tweens?.add?.({ targets: heroShadow, scaleX: 0.92, duration: 900, yoyo: true, repeat: -1 });
     }
     const crewSpecs = [
-      { key: 'pet-phoenix-baby-idle', x: 96, y: 612, scale: 1.95 },
-      { key: 'pet-panda-baby-idle', x: 326, y: 572, scale: 2.0 },
-      { key: 'pet-lion-baby-idle', x: 274, y: 636, scale: 1.95 },
+      // Fire Phoenix on far-left with warm flame aura so its Fire element reads unmistakably!
+      { key: 'pet-phoenix-baby-idle', x: 66, y: 586, scale: 1.92, tint: 0xffd180, aura: 0xff6d00 },
+      // Ice Panda right of Hero, cleanly clear of HOW TO PLAY button (x <= 284 < button left 328)
+      { key: 'pet-panda-baby-idle', x: 278, y: 566, scale: 1.95, tint: null, aura: 0x80deea },
+      // Thunder Lion front-right on the sidewalk
+      { key: 'pet-lion-baby-idle', x: 244, y: 642, scale: 1.92, tint: null, aura: 0xffee58 },
     ];
     for (const c of crewSpecs) {
       if (!this.textures.exists(c.key) || !this.add?.sprite) continue;
       this.add.ellipse(c.x, c.y - 4, 52, 14, 0x000000, 0.36).setDepth(3);
+      if (c.aura) {
+        this.add.ellipse(c.x, c.y - 6, 58, 18, c.aura, c.key.includes('phoenix') ? 0.28 : 0.14).setDepth(3.1);
+      }
       const sp = this.add
         .sprite(c.x, c.y, c.key, 0)
         .setOrigin(0.5, 1)
         .setScale(c.scale)
         .setFlipX(true)
-        .setDepth(4);
+        .setDepth(c.y > 600 ? 4.6 : 4.1);
+      if (c.tint) sp.setTint?.(c.tint);
       if (this.anims?.exists?.(c.key)) sp.play(c.key);
       this.tweens?.add?.({
         targets: sp,
@@ -172,24 +186,24 @@ export default class TitleScene extends Phaser.Scene {
       });
     }
 
-    // Add cute Baby Azure Dragon (小青龍) standing beside the Hero at the same scale as the other 3 baby pets!
+    // Baby Azure Dragon (小青龍) standing in its own clean front-left spot (never standing on Phoenix's head!)
     const dragonKey = this.textures.exists('pet-dragon-baby-idle') ? 'pet-dragon-baby-idle' : null;
     let titleDragon = null;
     if (dragonKey && this.add?.sprite) {
-      const dx = 118;
-      const dy = 556;
-      const shadow = this.add.ellipse(dx, dy - 4, 62, 18, 0x000000, 0.38).setDepth(3);
+      const dx = 138;
+      const dy = 636;
+      const shadow = this.add.ellipse(dx, dy - 4, 60, 16, 0x000000, 0.38).setDepth(3);
       titleDragon = this.add
         .sprite(dx, dy, dragonKey)
         .setOrigin(0.5, 1)
-        .setScale(2.15)
+        .setScale(2.05)
         .setFlipX(true)
-        .setDepth(4);
+        .setDepth(4.5);
       if (this.anims?.exists?.(dragonKey)) titleDragon.play(dragonKey);
       this.tweens?.add?.({
         targets: titleDragon,
         y: dy - 5,
-        scaleY: 2.22,
+        scaleY: 2.12,
         duration: 950,
         yoyo: true,
         repeat: -1,
@@ -209,13 +223,13 @@ export default class TitleScene extends Phaser.Scene {
     // Subtle animated life & elemental motion on the Hero and all 4 pets around her
     this._installTitleCrewMotion(titleDragon);
 
-    // Secret Easter Egg: hidden hit zone on the letter "Z" of "ZombieDefend".
+    // Secret Easter Egg: hidden hit zone on the letter "Z" of the top "ZombieDefend" title!
     // Clicking "Z" 10 times triggers a beast roar and unlocks ALL 4 pets for Stage start!
     let zSecretClicks = 0;
     let zSecretUnlocked = false;
-    const zOffsetX = titleLogo?.width ? -titleLogo.width / 2 + 16 : -116;
+    const zOffsetX = mainTitleTxt?.width ? -mainTitleTxt.width / 2 + 22 : -184;
     const zZone = this.add
-      .rectangle(width / 2 + zOffsetX, cardY - 72, 42, 46, 0x000000, 0.001)
+      .rectangle(width / 2 + zOffsetX, 68, 56, 62, 0x000000, 0.001)
       .setDepth(12)
       .setInteractive();
     zZone.on('pointerdown', () => {
@@ -311,11 +325,11 @@ export default class TitleScene extends Phaser.Scene {
       this.scene.start('StageScene', payload);
     };
 
-    // Five live buttons, fitted to the dialog's inner parchment.
-    // Full-size 73px buttons ran past that inset, so stage 5 sat on the
-    // stone frame and read as the old SOON gate.
+    // Ten live stage buttons (1–10), with glowing gold highlight frame around the current progress stage!
     const slots = titleStageButtonFrames(width, height);
+    const stageSlotByNum = new Map();
     for (const slot of slots.frames) {
+      stageSlotByNum.set(slot.stage, slot);
       const button = addParchmentButton(this, slot.x, slot.y, String(slot.stage), () => {
         if (slot.gated) return;
         startStage(slot.stage);
@@ -333,6 +347,22 @@ export default class TitleScene extends Phaser.Scene {
           depth: 5,
         });
       }
+    }
+    const activeSlot = stageSlotByNum.get(getDefaultStage()) || slots.frames[0];
+    const stageHighlight = activeSlot
+      ? this.add
+          .rectangle(activeSlot.x, activeSlot.y, 56, 26, 0xffeb3b, 0.14)
+          .setStrokeStyle(2.5, 0xffeb3b, 0.98)
+          .setDepth(5)
+      : null;
+    if (stageHighlight && this.tweens?.add) {
+      this.tweens.add({
+        targets: stageHighlight,
+        alpha: { from: 0.65, to: 1 },
+        duration: 680,
+        yoyo: true,
+        repeat: -1,
+      });
     }
 
     const startY = cardY + 96;
@@ -397,7 +427,7 @@ export default class TitleScene extends Phaser.Scene {
     const saveMgr = this.registry.get('saveManager');
     const arcadeStats = saveMgr?.getArcadeStats?.() || { bestEndlessSec: 0, bestCombo: 0 };
     const unlockedIds = saveMgr?.getAchievements?.() || [];
-    addKitText(
+    const statsLabel = addKitText(
       this,
       24,
       height - 56,
@@ -436,10 +466,25 @@ export default class TitleScene extends Phaser.Scene {
         depth: 4,
       }
     );
+    let resetArmed = false;
     addParchmentButton(this, width - 86, height - 28, 'RESET', () => {
       this.audio?.playUiClick();
+      if (!resetArmed) {
+        resetArmed = true;
+        progressLabel?.setText?.('再按一次 RESET 確認清空全部紀錄');
+        this.time?.delayedCall?.(3200, () => {
+          if (resetArmed) {
+            resetArmed = false;
+            const curG = this.registry.get('gold') || 0;
+            progressLabel?.setText?.(curG > 0 ? `SAVED GOLD ${curG}` : '');
+          }
+        });
+        return;
+      }
+      resetArmed = false;
       const save = this.registry.get('saveManager');
-      save?.resetRunProgress?.();
+      if (typeof save?.resetAllProgress === 'function') save.resetAllProgress();
+      else save?.resetRunProgress?.();
       this.registry.set('gold', 0);
       this.registry.set('stage', 1);
       this.registry.set('ownedWeapons', []);
@@ -447,7 +492,10 @@ export default class TitleScene extends Phaser.Scene {
       this.registry.set('weaponUpgrades', {});
       this.registry.set('perks', []);
       this.registry.set('shopItems', []);
-      progressLabel?.setText?.('SAVE RESET');
+      progressLabel?.setText?.('ALL DATA RESET');
+      statsLabel?.setText?.(`🏆 0/${ACHIEVEMENTS.length}   ENDLESS 0s   COMBO 0`);
+      const s1 = stageSlotByNum.get(1);
+      if (s1 && stageHighlight) stageHighlight.setPosition(s1.x, s1.y);
     }, {
       scale: 1.25,
       fontSize: 12,
@@ -618,19 +666,19 @@ export default class TitleScene extends Phaser.Scene {
     if (!this.add?.circle || !this.time?.addEvent || !this.tweens?.add) return;
     const spots = [
       // Hero subtle breathing aura + floating motes
-      { x: 215, y: 490, r: 4, colors: [0x80deea, 0xffffff, 0xffe082], spreadX: 38, riseY: 28, dur: 1100 },
-      // Phoenix flame crest embers (bottom-left)
-      { x: 82, y: 562, r: 4, colors: [0xff7043, 0xffd54f, 0xffab40], spreadX: 22, riseY: 32, dur: 780 },
+      { x: 196, y: 490, r: 4, colors: [0x80deea, 0xffffff, 0xffe082], spreadX: 38, riseY: 28, dur: 1100 },
+      // Phoenix warm flame crest embers (far-left)
+      { x: 66, y: 548, r: 4.5, colors: [0xff5722, 0xff9800, 0xffeb3b], spreadX: 26, riseY: 36, dur: 720 },
       // Panda icy frost shimmer (right of Hero)
-      { x: 350, y: 530, r: 3.5, colors: [0x80deea, 0xe0f7fa, 0xb2ebf2], spreadX: 26, riseY: 22, dur: 950 },
-      // Lion electric sparks (front of Hero)
-      { x: 294, y: 625, r: 3.5, colors: [0xffee58, 0xffca28, 0xffffff], spreadX: 28, riseY: 20, dur: 650 },
-      // Baby Azure Dragon emerald/cyan wisps (left of Hero)
-      { x: titleDragon?.x ?? 118, y: (titleDragon?.y ?? 556) - 42, r: 3.5, colors: [0x69f0ae, 0x4dd0e1, 0xb9f6ca], spreadX: 24, riseY: 26, dur: 860 },
+      { x: 278, y: 526, r: 3.5, colors: [0x80deea, 0xe0f7fa, 0xb2ebf2], spreadX: 24, riseY: 22, dur: 950 },
+      // Lion electric sparks (front-right of Hero)
+      { x: 244, y: 604, r: 3.5, colors: [0xffee58, 0xffca28, 0xffffff], spreadX: 26, riseY: 20, dur: 650 },
+      // Baby Azure Dragon emerald/cyan wisps (front-left)
+      { x: titleDragon?.x ?? 138, y: (titleDragon?.y ?? 636) - 42, r: 3.5, colors: [0x69f0ae, 0x4dd0e1, 0xb9f6ca], spreadX: 24, riseY: 26, dur: 860 },
     ];
 
     // Gentle breathing highlight halo behind Hero
-    const heroGlow = this.add.ellipse(215, 515, 118, 170, 0x4fc3f7, 0.08).setDepth(2);
+    const heroGlow = this.add.ellipse(196, 515, 118, 170, 0x4fc3f7, 0.08).setDepth(2);
     this.tweens.add({
       targets: heroGlow,
       alpha: { from: 0.04, to: 0.14 },

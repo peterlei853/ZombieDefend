@@ -17,7 +17,7 @@ import {
   wallInDanger,
   waveCallout,
 } from '../data/narrationCopy.js';
-import { clampStage } from '../data/stageRoster.js';
+import { clampStage, PLAYABLE_STAGE_CAP } from '../data/stageRoster.js';
 import { readSelectedPetId, readSelectedPetSpriteKey } from '../data/SaveManager.js';
 import { PET_SELECT_ROSTER, isOpeningPetId, spriteKeyForPet } from '../data/petSelectRoster.js';
 import { holdBareHandsRest } from '../assets/heroDeploy.js';
@@ -83,7 +83,8 @@ import { PetEvolve, T2_COST, T3_COST } from '../systems/PetEvolve.js';
 import { PetDeployButton } from '../ui/PetDeployButton.js';
 import { WeaponHotbar } from '../ui/WeaponHotbar.js';
 import { ComboFeverHud } from '../systems/ComboFeverHud.js';
-import { playPauseToggle } from '../systems/ArcadeSynthSfx.js';
+import { BossHazardSystem } from '../systems/BossHazardSystem.js';
+import { playPauseToggle, playShopDeny, playShopPurchase } from '../systems/ArcadeSynthSfx.js';
 import {
   adjustAudioVolume,
   applyAudioSettingsToScene,
@@ -91,7 +92,15 @@ import {
   toggleAudioMute,
 } from '../systems/AudioSettings.js';
 import { achievementById, computeStageRank } from '../data/achievements.js';
-import { heroAttackPower, heroAttackSpeedMult, heroCritBonus, shopBonusWallHp } from '../data/shopList.js';
+import {
+  heroAttackPower,
+  heroAttackSpeedMult,
+  heroCritBonus,
+  shopAegisRegenPerSec,
+  shopAegisShieldMax,
+  shopBonusWallHp,
+  shopWallDamageMult,
+} from '../data/shopList.js';
 import { separateFootprints } from '../systems/footprints.js';
 import { VocalAmbience } from '../systems/vocalAmbience.js';
 import { debugBgmEnabled } from '../debugBgm.js';
@@ -252,6 +261,9 @@ export default class StageScene extends Phaser.Scene {
     this._endlessNextAirdropSec = 25;
     this._endlessBgIndex = 0;
     this._endlessNextBgSec = 45;
+    this._endlessRepairCost = 380;
+    this._endlessUpgradeCost = 520;
+    this._endlessUpgradeCount = 0;
     this._pixellabSkyImg = null;
     this._finalStandAnnounced = false;
   }
@@ -290,7 +302,12 @@ export default class StageScene extends Phaser.Scene {
 
     this.barricade = new Barricade(this, {
       maxHp: BARRICADE_MAX_HP + (this.perkMods?.wallBonusHp || 0) + shopBonusWallHp(this.weaponUpgrades),
+      hideHudBar: true,
     });
+    // Top 4: Regenerating Aegis Energy Shield from Shop (`wallRepair`)
+    this.aegisShieldMax = shopAegisShieldMax(this.weaponUpgrades);
+    this.aegisShield = this.aegisShieldMax;
+    this.aegisOutCombatSec = 0;
     // Only the water gun floats in front of the girl. No racks, cradles, or other guns.
     this.fenceMounts = null;
     this.waterMounts = null;
@@ -358,6 +375,23 @@ export default class StageScene extends Phaser.Scene {
       const onMuteKey = () => this._toggleMute();
       muteKeyM.on('down', onMuteKey);
       boundKeys.push([muteKeyM, onMuteKey]);
+
+      // Top 8: Endless Mode tactical field supply hotkeys ([R] Repair/Shield, [B] Firepower Airdrop)
+      if (this.endless && !this.enemyFeel) {
+        const keyR = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+        const onSupplyR = () => {
+          if (!this._paused && !this.ended) this._buyEndlessRepair();
+        };
+        keyR.on('down', onSupplyR);
+        boundKeys.push([keyR, onSupplyR]);
+
+        const keyB = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.B);
+        const onSupplyB = () => {
+          if (!this._paused && !this.ended) this._buyEndlessUpgrade();
+        };
+        keyB.on('down', onSupplyB);
+        boundKeys.push([keyB, onSupplyB]);
+      }
 
       // Number keys 1–6 select each weapon slot directly on the horizontal hotbar
       const numCodes = [
@@ -435,6 +469,7 @@ export default class StageScene extends Phaser.Scene {
       onSelect: (_id, idx) => this._selectWeaponSlot(idx),
     });
     this.comboHud = new ComboFeverHud(this);
+    this.bossHazards = new BossHazardSystem(this);
     // Auto-deploy ALL pets purchased in the Shop (or unlocked via Z secret) right at stage start!
     if (!this.demoEnemyId && !this.enemyFeel && this.ownedPets.length > 0) {
       for (const petId of this.ownedPets) {
@@ -449,6 +484,8 @@ export default class StageScene extends Phaser.Scene {
       this.weaponHotbar = null;
       this.comboHud?.destroy();
       this.comboHud = null;
+      this.bossHazards?.destroy();
+      this.bossHazards = null;
       this.expOrbs?.clearAll();
       this.lootDrops?.clearAll();
       this.breakableProps?.clearAll();
@@ -1396,7 +1433,7 @@ export default class StageScene extends Phaser.Scene {
       depth: d + 2,
       ratio: 1,
     });
-    // Clear label explaining the top-left red heart bar is School Wall HP
+    // Clear label explaining the top-left red heart bar is School Wall HP + cyan Aegis Shield sub-bar
     this.add
       .text(174, 8, '❤ WALL HP 城牆血量', {
         fontFamily: 'sans-serif',
@@ -1409,6 +1446,18 @@ export default class StageScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5)
       .setScrollFactor(0)
       .setDepth(d + 5);
+    this._aegisBarBg = this.add
+      .rectangle(174, 38, 224, 5, 0x091826, 0.85)
+      .setStrokeStyle(1, 0x29b6f6, 0.65)
+      .setScrollFactor(0)
+      .setDepth(d + 4)
+      .setVisible(this.aegisShieldMax > 0);
+    this._aegisBarFg = this.add
+      .rectangle(174 - 111, 38, 222, 3.5, 0x40e0ff, 1)
+      .setOrigin(0, 0.5)
+      .setScrollFactor(0)
+      .setDepth(d + 5)
+      .setVisible(this.aegisShieldMax > 0);
 
     // P0: Visible PAUSE button & quick MUTE icon button right inside top HUD bar
     const pauseBg = this.add
@@ -1509,6 +1558,34 @@ export default class StageScene extends Phaser.Scene {
       .setOrigin(0, 0.5)
       .setScrollFactor(0)
       .setDepth(d + 3);
+
+    // Top 8: Clickable Endless Field Supply buttons so gold earned in Endless has an addictive tactical sink!
+    if (this.endless) {
+      const makeSupplyPill = (px, strokeCol, onClick) => {
+        const bg = this.add
+          .rectangle(px, rowY + 24, 196, 22, 0x0e1d2c, 0.92)
+          .setStrokeStyle(1.5, strokeCol, 0.95)
+          .setScrollFactor(0)
+          .setDepth(d + 18)
+          .setInteractive({ useHandCursor: true });
+        const txt = this.add
+          .text(px, rowY + 24, '', {
+            fontFamily: 'sans-serif',
+            fontSize: '11px',
+            color: '#ffffff',
+            fontStyle: 'bold',
+            stroke: '#000000',
+            strokeThickness: 3,
+          })
+          .setOrigin(0.5)
+          .setScrollFactor(0)
+          .setDepth(d + 19);
+        bg.on('pointerdown', onClick);
+        return { bg, txt };
+      };
+      this._endlessRepairPill = makeSupplyPill(390, 0x4fc3f7, () => this._buyEndlessRepair());
+      this._endlessUpgradePill = makeSupplyPill(596, 0xffd54f, () => this._buyEndlessUpgrade());
+    }
     const stageBadgeText = this.endless ? `v${APP_VERSION} ENDLESS` : `v${APP_VERSION} STAGE ${this.stage}`;
     this.hudStage = addKitText(this, GAME_WIDTH - 28, rowY, stageBadgeText, {
       font: FONT_TINY,
@@ -1898,13 +1975,40 @@ export default class StageScene extends Phaser.Scene {
     this.hudWave.setText(this.endless ? 'ENDLESS' : `WAVE ${wave}`);
     // On-field only. Adding the unspawned budget showed 118 at stage start.
     this.hudEnemies.setText(`ENEMIES ${alive}`);
-    this.hudBarricade.setText(`WALL ${Math.ceil(this.barricade.hp)}`);
+    const shieldNow = Math.max(0, Math.round(this.aegisShield || 0));
+    this.hudBarricade.setText(
+      shieldNow > 0 ? `WALL ${Math.ceil(this.barricade.hp)} +SHIELD ${shieldNow}` : `WALL ${Math.ceil(this.barricade.hp)}`
+    );
     this.hudGold.setText(`GOLD ${this.gold}`);
     this.hudWeapon.setText(this._weaponName());
-    const wallRatio = BARRICADE_MAX_HP > 0 ? Math.max(0, Math.min(1, this.barricade.hp / BARRICADE_MAX_HP)) : 0;
+    const maxWall = this.barricade?.maxHp > 0 ? this.barricade.maxHp : BARRICADE_MAX_HP;
+    const wallRatio = maxWall > 0 ? Math.max(0, Math.min(1, this.barricade.hp / maxWall)) : 0;
     this.playerHp?.setRatio(wallRatio);
     this.playerHp?.setWave(wave);
     this.barricade?.setHudWave(wave);
+    if (this._aegisBarBg && this._aegisBarFg) {
+      const showShield = (this.aegisShieldMax || 0) > 0;
+      this._aegisBarBg.setVisible(showShield);
+      this._aegisBarFg.setVisible(showShield && shieldNow > 0);
+      if (showShield) {
+        const sRatio = Math.max(0.001, Math.min(1, (this.aegisShield || 0) / Math.max(1, this.aegisShieldMax)));
+        this._aegisBarFg.setScale(sRatio, 1);
+      }
+    }
+    if (this.endless) {
+      if (this._endlessRepairPill?.txt) {
+        const canRep = this.gold >= this._endlessRepairCost;
+        this._endlessRepairPill.txt.setText(`[R] 修牆+護盾 ${this._endlessRepairCost}G`);
+        this._endlessRepairPill.txt.setColor(canRep ? '#80d8ff' : '#78909c');
+        this._endlessRepairPill.bg.setStrokeStyle(1.5, canRep ? 0x4fc3f7 : 0x455a64, 0.95);
+      }
+      if (this._endlessUpgradePill?.txt) {
+        const canUp = this.gold >= this._endlessUpgradeCost;
+        this._endlessUpgradePill.txt.setText(`[B] 火力空投 ${this._endlessUpgradeCost}G`);
+        this._endlessUpgradePill.txt.setColor(canUp ? '#ffe082' : '#78909c');
+        this._endlessUpgradePill.bg.setStrokeStyle(1.5, canUp ? 0xffd54f : 0x455a64, 0.95);
+      }
+    }
 
     // Update live Water Cannon charge bar (L1 cyan -> L2 gold -> L3 red)
     const charge = this.defenders?.weapons?.getWaterChargeInfo?.();
@@ -2089,7 +2193,14 @@ export default class StageScene extends Phaser.Scene {
     }
     let destroyed = false;
     if (barricadeDmg > 0) {
-      destroyed = this.barricade.applyDamage(barricadeDmg);
+      this.applyWallDamageWithShield(barricadeDmg);
+      destroyed = this.barricade.hp <= 0;
+    } else if ((this.aegisShieldMax || 0) > 0 && (this.aegisShield || 0) < this.aegisShieldMax) {
+      this.aegisOutCombatSec = (this.aegisOutCombatSec || 0) + deltaSec;
+      if (this.aegisOutCombatSec >= 3.5) {
+        const regen = Math.max(8, shopAegisRegenPerSec(this.weaponUpgrades)) * deltaSec;
+        this.aegisShield = Math.min(this.aegisShieldMax, (this.aegisShield || 0) + regen);
+      }
     }
     for (const z of attackBeats) {
       this._onBarricadeAttack(z);
@@ -2145,6 +2256,8 @@ export default class StageScene extends Phaser.Scene {
     this._refreshHud();
     this.petHud?.update(deltaMs);
     this.comboHud?.update(deltaMs, this.zombies);
+    this.bossHazards?.update(deltaMs, this.zombies);
+    if (this.ended) return;
     if (!this.demoEnemyId) this.breakableProps?.update?.(deltaSec);
     if (this.endless) this._tickEndless(deltaSec);
     applyHpBarDensity(this.zombies);
@@ -2261,6 +2374,111 @@ export default class StageScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * Top 4: Apply wall damage through Aegis Shield damage reduction & regenerating blue shield buffer first!
+   * @param {number} rawDmg
+   * @returns {number} actual HP damage taken by the wall after shield absorption
+   */
+  applyWallDamageWithShield(rawDmg) {
+    const raw = Number(rawDmg) || 0;
+    if (!(raw > 0) || !this.barricade) return 0;
+    this.aegisOutCombatSec = 0;
+    let mitigated = raw * shopWallDamageMult(this.weaponUpgrades);
+    if ((this.aegisShield || 0) > 0) {
+      const absorbed = Math.min(this.aegisShield, mitigated);
+      this.aegisShield -= absorbed;
+      mitigated -= absorbed;
+    }
+    if (mitigated > 0) {
+      this.barricade.applyDamage(mitigated);
+    }
+    return mitigated;
+  }
+
+  /**
+   * Top 8: Endless Mode field supply #1 — spend gold to repair +420 Wall HP & charge +260 Aegis Shield!
+   */
+  _buyEndlessRepair() {
+    if (!this.endless || this.ended) return false;
+    const cost = this._endlessRepairCost || 380;
+    if (this.gold < cost) {
+      playShopDeny(this);
+      const p = this.defenders?.player;
+      if (p) showDamageText(this, p.x, p.y - layoutPx(54), `金幣不足 (${cost}G)`, '#ff8a80');
+      return false;
+    }
+    this.gold -= cost;
+    this.registry?.set?.('gold', this.gold);
+    this._endlessRepairCost = Math.round(cost + 140);
+    if (this.barricade) {
+      this.barricade.hp = Math.min(this.barricade.maxHp, this.barricade.hp + 420);
+    }
+    this.aegisShieldMax = Math.max(this.aegisShieldMax || 0, 260);
+    this.aegisShield = Math.min(this.aegisShieldMax, (this.aegisShield || 0) + 260);
+    playShopPurchase(this);
+    this.audio?.playUiHeal?.();
+    const p = this.defenders?.player;
+    if (p) showDamageText(this, p.x, p.y - layoutPx(56), '🛡 修牆 +420 & 護盾 +260!', '#40e0ff');
+    this._refreshHud();
+    return true;
+  }
+
+  /**
+   * Top 8: Endless Mode field supply #2 — spend gold mid-battle for permanent +25% Hero ATK & +15% SPD!
+   */
+  _buyEndlessUpgrade() {
+    if (!this.endless || this.ended) return false;
+    const cost = this._endlessUpgradeCost || 520;
+    if (this.gold < cost) {
+      playShopDeny(this);
+      const p = this.defenders?.player;
+      if (p) showDamageText(this, p.x, p.y - layoutPx(54), `金幣不足 (${cost}G)`, '#ff8a80');
+      return false;
+    }
+    this.gold -= cost;
+    this.registry?.set?.('gold', this.gold);
+    this._endlessUpgradeCount = (this._endlessUpgradeCount || 0) + 1;
+    this._endlessUpgradeCost = Math.round(cost + 210);
+    this.weaponUpgrades = {
+      ...(this.weaponUpgrades || {}),
+      heroAtk: (Number(this.weaponUpgrades?.heroAtk) || 0) + 1,
+      heroAspeed: (Number(this.weaponUpgrades?.heroAspeed) || 0) + (this._endlessUpgradeCount % 2 === 1 ? 1 : 0),
+    };
+    this.registry?.set?.('weaponUpgrades', this.weaponUpgrades);
+    this.defenders?.weapons?.setUpgrades?.(this.weaponUpgrades);
+    const liveAtk = heroAttackPower(this.weaponUpgrades);
+    const liveCrit = Math.round((0.05 + heroCritBonus(this.weaponUpgrades)) * 100);
+    const liveSpd = Math.round(heroAttackSpeedMult(this.weaponUpgrades) * 100);
+    this.hudCrit?.setText?.(`ATK ${liveAtk}  |  CRIT ${liveCrit}%  |  SPD ${liveSpd}%`);
+    this.weaponHotbar?.refresh?.(this.defenders?.subWeaponId);
+    playShopPurchase(this);
+    const p = this.defenders?.player;
+    if (p) showDamageText(this, p.x, p.y - layoutPx(56), `⚡ 火力強化! ATK ${liveAtk} / SPD ${liveSpd}%!`, '#ffe066');
+    this._refreshHud();
+    return true;
+  }
+
+  /**
+   * Top 1: Smooth squad-size challenge scaling when 2–4 pets are deployed so 4-pet runs
+   * feel exciting and interactive rather than 30-second AFK boss deletes!
+   * @param {boolean} [isBossOrElite]
+   */
+  _partyChallengeScale(isBossOrElite = false) {
+    if (this.demoEnemyId || this.enemyFeel) return { hpMul: 1, dpsMul: 1 };
+    const extraPets = Math.max(0, (this.ownedPets?.length || 0) - 1);
+    if (extraPets <= 0) return { hpMul: 1, dpsMul: 1 };
+    if (isBossOrElite) {
+      return {
+        hpMul: 1 + extraPets * 0.28,
+        dpsMul: 1 + extraPets * 0.12,
+      };
+    }
+    return {
+      hpMul: 1 + extraPets * 0.16,
+      dpsMul: 1 + extraPets * 0.08,
+    };
+  }
+
   _spawnZombie(intent) {
     const y = takeEvenLaneY(this._laneCycle);
     const rawArch = intent.archetype;
@@ -2272,12 +2490,14 @@ export default class StageScene extends Phaser.Scene {
         ? { ...rawArch, skin: 's4-delivery' }
         : rawArch;
     const arch = applyZombieRoleToSpawn(archInput);
+    const isBossSpawn = arch.skin === 'steel-balam' || arch.skin === 'lava-balon' || arch.skin === 'brute' || !!rawArch?.boss;
+    const scale = this._partyChallengeScale(isBossSpawn);
     const z = new Zombie(this, {
       x: 0,
       y,
-      hp: arch.hp,
+      hp: Math.max(1, Math.round(arch.hp * scale.hpMul)),
       speed: arch.speed,
-      dps: arch.dps,
+      dps: Math.max(1, Math.round(arch.dps * scale.dpsMul)),
       wave: intent.wave,
       variant: arch.variant,
       skin: arch.skin,
@@ -2344,12 +2564,13 @@ export default class StageScene extends Phaser.Scene {
       skin: 'brute',
     });
     const y = takeEvenLaneY(this._laneCycle);
+    const scale = this._partyChallengeScale(true);
     const brute = new Zombie(this, {
       x: 0,
       y,
-      hp: arch.hp,
+      hp: Math.round(arch.hp * scale.hpMul),
       speed: arch.speed,
-      dps: arch.dps,
+      dps: Math.round(arch.dps * scale.dpsMul),
       wave,
       variant: arch.variant,
       skin: 'brute',
@@ -2375,12 +2596,13 @@ export default class StageScene extends Phaser.Scene {
       skin: 'steel-balam',
     });
     const y = (grassYMin() + grassYMax()) / 2;
+    const scale = this._partyChallengeScale(true);
     const boss = new Zombie(this, {
       x: 0,
       y,
-      hp: arch.hp,
+      hp: Math.round(arch.hp * scale.hpMul),
       speed: arch.speed,
-      dps: arch.dps,
+      dps: Math.round(arch.dps * scale.dpsMul),
       wave,
       variant: arch.variant,
       skin: 'steel-balam',
@@ -2651,7 +2873,9 @@ export default class StageScene extends Phaser.Scene {
         this._showBanner?.({
           title: `AIRDROP: ${label.toUpperCase()}!`,
           zh: `⚡ 空投增援：解鎖新副武【${label}】自動開火！`,
-          holdMs: 1600,
+          hold: 1600,
+          ribbon: true,
+          accent: 0x69f0ae,
         });
       }
     }
@@ -2661,7 +2885,7 @@ export default class StageScene extends Phaser.Scene {
       const swapped = drawPixellabSky(this, this._endlessBgIndex, this._pixellabSkyImg);
       if (swapped?.img) {
         this._pixellabSkyImg = swapped.img;
-        this._showBanner?.({ title: `新戰區：${swapped.titleZh}`, holdMs: 1400 });
+        this._showBanner?.({ title: `新戰區：${swapped.titleZh}`, hold: 1400, ribbon: true, accent: 0x4fc3f7 });
       }
     }
     if (this._endlessElapsed >= this._endlessNextBossSec) {
@@ -2670,7 +2894,15 @@ export default class StageScene extends Phaser.Scene {
         this._spawnSteelBalamBoss();
       } else {
         const y = (grassYMin() + grassYMax()) / 2;
-        const arch = applyZombieRoleToSpawn({ hp: 2800, speed: 26, dps: 28, gold: 50, variant: 'tank', skin: 'lava-balon' });
+        const scale = this._partyChallengeScale(true);
+        const arch = applyZombieRoleToSpawn({
+          hp: Math.round(2800 * scale.hpMul),
+          speed: 26,
+          dps: Math.round(28 * scale.dpsMul),
+          gold: 50,
+          variant: 'tank',
+          skin: 'lava-balon',
+        });
         const boss = new Zombie(this, { x: 0, y, hp: arch.hp, speed: arch.speed, dps: arch.dps, wave: 5, variant: 'tank', skin: 'lava-balon', gold: 50, roleSpec: arch.roleSpec });
         boss.placeAt(zombieSpawnWorldX(boss.displayHalf));
         this.zombies.push(boss);
@@ -2716,7 +2948,7 @@ export default class StageScene extends Phaser.Scene {
     const wallRatio = this.barricade?.maxHp > 0 ? Math.max(0, this.barricade.hp / this.barricade.maxHp) : 1;
     const maxCombo = this.comboHud?.maxCombo || 0;
     const kills = this.comboHud?.totalKills || 0;
-    const rankInfo = computeStageRank({ wallRatio, maxCombo });
+    const rankInfo = computeStageRank({ wallRatio, maxCombo, stage: this.stage });
     this.gold += rankInfo.bonusGold;
     if (wallRatio >= 0.9) this.unlockAchievement?.('perfect-wall');
     const save = this.registry.get('saveManager');
@@ -2731,6 +2963,12 @@ export default class StageScene extends Phaser.Scene {
       perks: this.perks,
     });
     this._clearBanner();
+
+    // Top 10: Grand Campaign Finale Victory Modal on Stage 10 Clear ("晨光中學防衛成功！")!
+    if (!this.endless && this.stage >= PLAYABLE_STAGE_CAP) {
+      this._showCampaignFinaleModal({ rankInfo, kills, maxCombo, wallRatio });
+      return;
+    }
 
     const d = HUD_DEPTH + 100;
     const cx = GAME_WIDTH / 2;
@@ -2791,7 +3029,7 @@ export default class StageScene extends Phaser.Scene {
     }
 
     // Victory bed plays through this hold, then Shop starts bgm-shop.
-    this.time.delayedCall(hold, () => {
+    const goShop = () => {
       overlay.destroy();
       this.scene.start('ShopScene', {
         stage: this.stage,
@@ -2803,6 +3041,138 @@ export default class StageScene extends Phaser.Scene {
         upgrades: this.weaponUpgrades,
         perks: this.perks,
       });
+    };
+    if (hold <= 1500) this.time.delayedCall(1500, goShop);
+    else this.time.delayedCall(hold, goShop);
+  }
+
+  /**
+   * Top 10: Stage 10 Campaign Grand Finale Celebration Screen ("🏆 晨光中學防衛成功！SCHOOL SAVED!")
+   * with 1-click Carry-Over into Endless+ Survival Mode!
+   * @param {{ rankInfo: any, kills: number, maxCombo: number, wallRatio: number }} summary
+   */
+  _showCampaignFinaleModal({ rankInfo, kills, maxCombo, wallRatio }) {
+    const d = HUD_DEPTH + 120;
+    const cx = GAME_WIDTH / 2;
+    const cy = GAME_HEIGHT / 2;
+    this._pinOverlay(this.add.rectangle(cx, cy, GAME_WIDTH, GAME_HEIGHT, 0x050a14, 0.82).setDepth(d));
+    const card = this._pinOverlay(
+      this.add
+        .rectangle(cx, cy, 560, 420, 0x0e1a2b, 0.97)
+        .setStrokeStyle(3.5, 0xffd54f, 1)
+        .setDepth(d + 1)
+    );
+    void card;
+    if (this.textures?.exists?.(PIXELLAB_KEYS.uiStarsRating) && this.add?.image) {
+      this._pinOverlay(
+        this.add.image(cx, cy - 188, PIXELLAB_KEYS.uiStarsRating).setDisplaySize(220, 92).setDepth(d + 2)
+      );
+    }
+    this._pinOverlay(
+      this.add
+        .text(cx, cy - 134, '🏆 晨光中學防衛成功！SCHOOL SAVED!', {
+          fontFamily: 'sans-serif',
+          fontSize: '25px',
+          color: '#ffe082',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 5,
+        })
+        .setOrigin(0.5)
+        .setDepth(d + 3)
+    );
+    this._pinOverlay(
+      this.add
+        .text(cx, cy - 96, `第 10 關終極戰役全破  •  RANK ${rankInfo.rank}（${rankInfo.titleZh}）`, {
+          fontFamily: 'sans-serif',
+          fontSize: '17px',
+          color: rankInfo.color,
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 4,
+        })
+        .setOrigin(0.5)
+        .setDepth(d + 3)
+    );
+    const petMap = { phoenix: '火鳳凰', panda: '冰熊貓', lion: '雷獅子', dragon: '青龍' };
+    const squadStr = this.ownedPets?.length
+      ? this.ownedPets.map((id) => petMap[id] || id).join(' · ')
+      : '單騎孤勇學生';
+    this._pinOverlay(
+      this.add
+        .text(
+          cx,
+          cy - 44,
+          `本關擊殺：${kills}    ｜    最高連殺：${maxCombo}    ｜    校門完整度：${Math.round(wallRatio * 100)}%\n出戰神獸小隊：${squadStr}    ｜    持有武器：${this.ownedWeapons.length}/6 把`,
+          {
+            fontFamily: 'sans-serif',
+            fontSize: '14px',
+            color: '#e0f7fa',
+            align: 'center',
+            lineSpacing: 8,
+            fontStyle: 'bold',
+          }
+        )
+        .setOrigin(0.5)
+        .setDepth(d + 3)
+    );
+    this._pinOverlay(
+      this.add
+        .text(cx, cy + 16, `💰 總金幣 GOLD ${this.gold}（含終局過關獎金 +${rankInfo.bonusGold}G）`, {
+          fontFamily: 'sans-serif',
+          fontSize: '17px',
+          color: '#ffd54f',
+          fontStyle: 'bold',
+          stroke: '#000000',
+          strokeThickness: 4,
+        })
+        .setOrigin(0.5)
+        .setDepth(d + 3)
+    );
+
+    const makeActionBtn = (by, label, fillCol, strokeCol, onClick) => {
+      const bg = this._pinOverlay(
+        this.add
+          .rectangle(cx, by, 410, 48, fillCol, 0.96)
+          .setStrokeStyle(2.5, strokeCol, 1)
+          .setDepth(d + 3)
+          .setInteractive({ useHandCursor: true })
+      );
+      const txt = this._pinOverlay(
+        this.add
+          .text(cx, by, label, {
+            fontFamily: 'sans-serif',
+            fontSize: '17px',
+            color: '#ffffff',
+            fontStyle: 'bold',
+            stroke: '#000000',
+            strokeThickness: 3,
+          })
+          .setOrigin(0.5)
+          .setDepth(d + 4)
+      );
+      bg.on('pointerdown', onClick);
+      return { bg, txt };
+    };
+
+    makeActionBtn(cy + 82, '♾  帶著全套神裝挑戰無盡模式 (ENDLESS+)', 0x1b4332, 0x69f0ae, () => {
+      this.audio?.playUiClick?.();
+      this.scene.start('StageScene', {
+        stage: this.stage,
+        endless: true,
+        gold: this.gold,
+        characterId: this.characterId,
+        selectedPetId: this.ownedPets[0] || this.selectedPetId,
+        ownedWeapons: this.ownedWeapons,
+        ownedPets: this.ownedPets,
+        upgrades: this.weaponUpgrades,
+        perks: this.perks,
+      });
+    });
+
+    makeActionBtn(cy + 144, '🏠  榮譽返回主畫面 (MAIN MENU)', 0x1e293b, 0x80deea, () => {
+      this.audio?.playUiClick?.();
+      this.scene.start('TitleScene', { nightClose: true });
     });
   }
 

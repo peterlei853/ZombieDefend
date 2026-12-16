@@ -84,7 +84,7 @@ export class PetDeployButton {
     });
   }
 
-  /** Brief celebratory scale pop + violet/gold sheen on evolution or Overdrive surge. */
+  /** Brief celebratory scale pop + crisp border glow (never white-outs portrait or HP text!). */
   _pulseCard(card, tintColor) {
     const scene = this.scene;
     if (!scene?.tweens?.add || !card?.cardRoot) return;
@@ -92,22 +92,29 @@ export class PetDeployButton {
     card.cardRoot.setScale?.(1);
     scene.tweens.add({
       targets: card.cardRoot,
-      scaleX: 1.11,
-      scaleY: 1.11,
-      duration: 110,
+      scaleX: 1.08,
+      scaleY: 1.08,
+      duration: 105,
       yoyo: true,
       ease: 'Back.easeOut',
     });
+    if (card._sheen) {
+      scene.tweens.killTweensOf?.(card._sheen);
+      if (card._sheen.active) card._sheen.destroy();
+      card._sheen = null;
+    }
     if (scene.add?.rectangle) {
-      const sheen = scene.add.rectangle(0, 0, card.panelW, card.panelH, tintColor, 0.55);
-      sheen.setBlendMode?.(globalThis.Phaser?.BlendModes?.ADD ?? 1);
+      const sheen = scene.add.rectangle(0, 0, card.panelW + 2, card.panelH + 2, tintColor, 0.14);
+      sheen.setStrokeStyle?.(3, tintColor, 0.98);
       card.cardRoot.add(sheen);
+      card._sheen = sheen;
       scene.tweens.add({
         targets: sheen,
         alpha: 0,
-        duration: 240,
-        ease: 'Cubic.easeOut',
+        duration: 220,
+        ease: 'Quad.easeOut',
         onComplete: () => {
+          if (card._sheen === sheen) card._sheen = null;
           if (sheen.active) sheen.destroy();
         },
       });

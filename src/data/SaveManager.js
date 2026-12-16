@@ -377,6 +377,22 @@ export class SaveManager {
     return fresh;
   }
 
+  /**
+   * Full wipe invoked explicitly by the Title Screen RESET button (Top 6):
+   * clears run progress AND resets achievements, best endless survival time, and best combo.
+   */
+  resetAllProgress() {
+    if (!this._userId) this.bind('playtest-user');
+    const doc = this._read();
+    const id = this._userId;
+    const fresh = emptyProfile();
+    fresh.updatedAt = Date.now();
+    doc.profiles[id] = fresh;
+    doc.activeUserId = id;
+    this._write(doc);
+    return fresh;
+  }
+
   _profile() {
     if (!this._userId) return null;
     const doc = this._read();

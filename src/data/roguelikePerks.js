@@ -71,7 +71,7 @@ export const PERK_POOL = [
     id: 'field-repair',
     title: 'FIELD REPAIR',
     titleZh: '戰地搶修',
-    descZh: '召回殘血寵物（<50%）即刻修牆 +150 HP',
+    descZh: '水炮治療神獸或神獸撤退休息時，同步修復城牆 +50~120 HP',
     tag: '防禦',
     color: 0x66bb6a,
     accent: '#a5d6a7',

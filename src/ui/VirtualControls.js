@@ -158,6 +158,16 @@ export class VirtualControls {
     /** Floating touch anchor when dragging anywhere on the left half of the screen. */
     this._dragOriginX = null;
     this._dragOriginY = null;
+    // Top 9: Auto-compact desktop keyboard mode! Hides giant mobile joystick & oversized FIRE button
+    // on desktop mouse/keyboard so bottom-right resting pets & Hero are 100% unobstructed;
+    // immediately reveals full mobile touch controls on any touch input!
+    const isCoarseTouch =
+      typeof window !== 'undefined' &&
+      !!(
+        window.matchMedia?.('(pointer: coarse)')?.matches ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && window.innerWidth <= 1024)
+      );
+    this._touchMode = isCoarseTouch;
 
     this._createObjects();
     this._chargeRing = scene.add?.graphics?.()?.setScrollFactor?.(0)?.setDepth?.(CONTROL_DEPTH + 3) || null;
@@ -165,6 +175,15 @@ export class VirtualControls {
     this._layout();
     this.updateCharge(null);
     this._bind();
+  }
+
+  _enableTouchMode() {
+    if (this._touchMode || this._destroyed) return;
+    this._touchMode = true;
+    if (this._kitButton && this.button?.setScale) this.button.setScale(2);
+    this._layout();
+    this._setIdleAlpha();
+    this.updateCharge(null);
   }
 
   /** Visible horizontal charge progress bar sitting directly above the bottom-right FIRE button. */
@@ -211,8 +230,11 @@ export class VirtualControls {
     const col = tier >= 3 ? 0xff5252 : tier === 2 ? 0xffd54f : 0x4fc3f7;
 
     if (this._fireBarBg && this._fireBarFg) {
-      const bx = this.btnCX;
-      const by = this.btnCY - BTN_RADIUS - 20;
+      const viewW = this.scene?.scale?.width || GAME_WIDTH;
+      const viewH = this.scene?.scale?.height || GAME_HEIGHT;
+      // On desktop, dock the visible charge gauge neatly beside the bottom weapon hotbar (never covering pets/hero!)
+      const bx = this._touchMode ? this.btnCX : Math.min(viewW - 96, GAME_WIDTH / 2 + 356);
+      const by = this._touchMode ? this.btnCY - BTN_RADIUS - 20 : viewH - 26;
       this._fireBarBg.setPosition(bx, by);
       this._fireBarBg.setStrokeStyle?.(1.8, active ? col : 0x4fc3f7, active ? 1 : 0.72);
       this._fireBarFg.setPosition(bx - this._fireBarW / 2, by);
@@ -221,7 +243,7 @@ export class VirtualControls {
       if (this._fireBarTxt) {
         this._fireBarTxt.setPosition(bx, by - 14);
         const label = !active
-          ? '按住蓄力 CHARGE'
+          ? (this._touchMode ? '按住蓄力 CHARGE' : '長按 Space 蓄力')
           : tier >= 3
           ? 'MAX 滿格發射!!'
           : tier === 2
@@ -234,7 +256,7 @@ export class VirtualControls {
 
     if (!g) return;
     g.clear();
-    if (!active) return;
+    if (!active || !this._touchMode) return;
     const r = BTN_RADIUS + 8;
     const start = -Math.PI / 2;
     const end = start + Math.PI * 2 * ratio;
@@ -344,11 +366,13 @@ export class VirtualControls {
   }
 
   _joyRestAlpha() {
+    if (!this._touchMode) return 0;
     if (this._joyFade) return COMBAT_ALPHA;
     return this._kitJoy ? 0.94 : IDLE_ALPHA;
   }
 
   _swapRestAlpha() {
+    if (!this._touchMode) return this._swapFade ? 0.06 : 0.34;
     if (this._swapFade) return COMBAT_ALPHA;
     return this._kitButton ? 0.94 : IDLE_ALPHA;
   }
@@ -393,12 +417,12 @@ export class VirtualControls {
       this.button = scene.add
         .image(0, 0, UI.button)
         .setOrigin(0.5)
-        .setScale(2)
+        .setScale(this._touchMode ? 2 : 1.05)
         .setScrollFactor(0)
         .setDepth(depth);
     } else {
       this.button = scene.add
-        .circle(0, 0, BTN_RADIUS, 0x1b2836, 0.82)
+        .circle(0, 0, this._touchMode ? BTN_RADIUS : 28, 0x1b2836, 0.82)
         .setStrokeStyle(3, 0x90caf9, 0.95)
         .setScrollFactor(0)
         .setDepth(depth);
@@ -426,11 +450,14 @@ export class VirtualControls {
     if (this._kitButton) {
       const halfW = this.button.displayWidth / 2;
       const halfH = this.button.displayHeight / 2;
-      this.btnCX = viewW - insets.right - halfW;
-      this.btnCY = viewH - insets.bottom - halfH;
+      const rPad = this._touchMode ? insets.right : 16;
+      const bPad = this._touchMode ? insets.bottom : 14;
+      this.btnCX = viewW - rPad - halfW;
+      this.btnCY = viewH - bPad - halfH;
     } else {
-      this.btnCX = viewW - insets.right - BTN_RADIUS;
-      this.btnCY = viewH - insets.bottom - BTN_RADIUS;
+      const rad = this._touchMode ? BTN_RADIUS : 28;
+      this.btnCX = viewW - (this._touchMode ? insets.right : 16) - rad;
+      this.btnCY = viewH - (this._touchMode ? insets.bottom : 14) - rad;
     }
     this.layoutTop = Math.min(this.joyCY - JOY_RADIUS, this.btnCY - BTN_RADIUS);
 
@@ -488,6 +515,10 @@ export class VirtualControls {
 
   _pointerDown(pointer) {
     if (this._destroyed || !pointer) return;
+    const isTouch = pointer.wasTouch === true || pointer.pointerType === 'touch';
+    if (isTouch && !this._touchMode) {
+      this._enableTouchMode();
+    }
     // Banner dismiss and ground clicks must not start a stick or a move.
     if (this.scene?.movementLocked?.()) return;
     const x = pointer.x;
@@ -500,10 +531,9 @@ export class VirtualControls {
       this._setButtonPressed(true);
       return;
     }
-    if (this._joyPointerId == null) {
+    if (this._joyPointerId == null && this._touchMode) {
       const hitStick = pointInCircle(x, y, this.joyCX, this.joyCY, JOY_RADIUS + 24);
       // Mobile-friendly left-half screen drag zone (avoids top HUD and bottom weapon hotbar)
-      const isTouch = pointer.wasTouch === true || pointer.pointerType === 'touch';
       const inLeftZone = isTouch && x < GAME_WIDTH * 0.42 && y > 105 && y < GAME_HEIGHT - 84;
       if (hitStick || inLeftZone) {
         this._joyPointerId = pointer.id;

@@ -152,13 +152,20 @@ export class ExpOrbManager {
     orb.node = null;
     const id = pet?.id;
     if (!id) return;
-    this.evolve?.addExp?.(id, orb.amount);
-    // Squad EXP Share: other active field pets receive 50% EXP so the whole team evolves smoothly!
-    const share = Math.max(2, Math.round(orb.amount * 0.5));
     const allField = this.scene?.defenders?.fieldPets?.() || [];
-    for (const mate of allField) {
-      if (mate?.id && mate.id !== id) {
-        this.evolve?.addExp?.(mate.id, share);
+    const partyCount = Math.max(1, allField.length);
+    // Paced evolution curve (Top 1): scale orb absorption by active squad size so
+    // Tier 2 (★★) arrives mid-stage and Tier 3 (★★★) climaxes in Wave 3-4 / active co-op!
+    const primaryMul = partyCount >= 3 ? 0.30 : partyCount === 2 ? 0.42 : 0.56;
+    const primaryExp = Math.max(2, Math.round(orb.amount * primaryMul));
+    this.evolve?.addExp?.(id, primaryExp);
+    if (partyCount >= 2) {
+      const shareMul = partyCount >= 3 ? 0.34 : 0.45;
+      const share = Math.max(1, Math.round(primaryExp * shareMul));
+      for (const mate of allField) {
+        if (mate?.id && mate.id !== id) {
+          this.evolve?.addExp?.(mate.id, share);
+        }
       }
     }
     this.scene?.audio?.playExpOrbPickup?.();

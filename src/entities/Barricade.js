@@ -82,12 +82,14 @@ export class Barricade {
     const viewW = scene.scale?.width || GAME_WIDTH;
     screenX = Math.min(viewW - half - 8, Math.max(half + 8, screenX));
     const barY = 24;
+    this._hideHudBar = !!opts.hideHudBar;
     this._hpBar = new KitHpBar(scene, 'barricade', screenX, barY, {
       scrollFactor: 0,
       depth: HUD_DEPTH + 10,
       ratio: 1,
       fallback: { w: layoutPx(80), h: layoutPx(8), track: 0x222222, fill: 0x3ecf5a },
     });
+    this._enforceHudHidden();
     this.hpBarBg = this._hpBar.frame;
     this.hpBarFg = this._hpBar.fill;
     this._barW = this._hpBar.displayWidth;
@@ -275,9 +277,16 @@ export class Barricade {
     });
   }
 
+  _enforceHudHidden() {
+    if (!this._hideHudBar || !this._hpBar) return;
+    this._hpBar.frame?.setVisible?.(false);
+    this._hpBar.fill?.setVisible?.(false);
+  }
+
   _refreshHpBar() {
     const ratio = this.maxHp > 0 ? this.hp / this.maxHp : 0;
     this._hpBar?.setRatio(ratio);
+    this._enforceHudHidden();
     this._syncFenceDamage(ratio);
   }
 
@@ -287,6 +296,7 @@ export class Barricade {
    */
   setHudWave(wave) {
     this._hpBar?.setWave?.(wave);
+    this._enforceHudHidden();
   }
 
   /**

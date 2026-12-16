@@ -199,3 +199,37 @@ export function playShopDeny(scene) {
   if (!env || !allowCooldown('shop-deny', 140)) return;
   playTone(env.ctx, env.master, { type: 'sawtooth', freq: 175, endFreq: 130, dur: 0.14, gain: 0.1 });
 }
+
+/** Urgent 3-pulse tactical lock-on beep when a Boss channels a cross-lane telegraph! */
+export function playBossCastWarn(scene) {
+  const env = getAudioEnv(scene);
+  if (!env || !allowCooldown('boss-cast-warn', 600)) return;
+  [0, 0.13, 0.26].forEach((offset, idx) => {
+    playTone(env.ctx, env.master, {
+      type: 'square',
+      freq: 580 + idx * 90,
+      startOffset: offset,
+      dur: 0.085,
+      gain: 0.095,
+    });
+  });
+}
+
+/** Heavy crystalline shatter + heroic chord when a charged shot interrupts a Boss (`💥 BREAK!`)! */
+export function playBossBreakSting(scene) {
+  const env = getAudioEnv(scene);
+  if (!env || !allowCooldown('boss-break', 350)) return;
+  playNoiseBurst(env.ctx, env.master, { dur: 0.18, filterFreq: 2400, gain: 0.15 });
+  playTone(env.ctx, env.master, { type: 'sine', freq: 130, endFreq: 48, dur: 0.22, gain: 0.22 });
+  [587.33, 880, 1174.66].forEach((f, idx) => {
+    playTone(env.ctx, env.master, { type: 'triangle', freq: f, startOffset: 0.03 + idx * 0.045, dur: 0.18, gain: 0.13 });
+  });
+}
+
+/** Snappy upward whoosh-chime on dodging or shooting down a Boss cross-lane bolt! */
+export function playBossDodgeChime(scene) {
+  const env = getAudioEnv(scene);
+  if (!env || !allowCooldown('boss-dodge', 220)) return;
+  playTone(env.ctx, env.master, { type: 'sine', freq: 659.25, endFreq: 1318.5, dur: 0.14, gain: 0.12 });
+}
+

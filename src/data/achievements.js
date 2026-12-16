@@ -69,18 +69,34 @@ export function achievementById(id) {
 }
 
 /**
- * Compute Stage Clear S / A / B rank and bonus gold.
- * @param {{ wallRatio: number, maxCombo: number }} stats
+ * Compute Stage Clear S / A / B rank and stage-scaled bonus gold (Top 8).
+ * @param {{ wallRatio: number, maxCombo: number, stage?: number }} stats
  * @returns {{ rank: 'S'|'A'|'B', bonusGold: number, color: string, titleZh: string }}
  */
-export function computeStageRank({ wallRatio = 0, maxCombo = 0 } = {}) {
+export function computeStageRank({ wallRatio = 0, maxCombo = 0, stage = 1 } = {}) {
   const r = Math.max(0, Math.min(1, Number(wallRatio) || 0));
   const c = Math.max(0, Math.floor(Number(maxCombo) || 0));
+  const st = Math.max(1, Math.floor(Number(stage) || 1));
   if (r >= 0.8 && c >= 8) {
-    return { rank: 'S', bonusGold: 80, color: '#ffe066', titleZh: '完美防禦！超神發揮！' };
+    return {
+      rank: 'S',
+      bonusGold: 80 + (st - 1) * 95,
+      color: '#ffe066',
+      titleZh: '完美防禦！超神發揮！',
+    };
   }
   if (r >= 0.5) {
-    return { rank: 'A', bonusGold: 35, color: '#80deea', titleZh: '守城成功！表現出色！' };
+    return {
+      rank: 'A',
+      bonusGold: 35 + (st - 1) * 45,
+      color: '#80deea',
+      titleZh: '守城成功！表現出色！',
+    };
   }
-  return { rank: 'B', bonusGold: 15, color: '#cfd8dc', titleZh: '驚險過關！記得升級裝備！' };
+  return {
+    rank: 'B',
+    bonusGold: 15 + (st - 1) * 20,
+    color: '#cfd8dc',
+    titleZh: '驚險過關！記得升級裝備！',
+  };
 }

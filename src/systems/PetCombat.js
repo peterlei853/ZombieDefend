@@ -1537,6 +1537,15 @@ export class PetCombat {
       if (sprite) {
         showDamageText(this.scene, sprite.x, sprite.y - layoutPx(46), 'RETREAT!', '#80deea');
       }
+      // Reworked Perk: FIELD REPAIR (戰地搶修) — retreating pet triggers emergency wall repair!
+      const repairFull = this.scene?.perkMods?.fieldRepairHp || 0;
+      if (repairFull > 0 && this.scene?.barricade) {
+        const wallHeal = Math.round(repairFull * 0.8);
+        this.scene.barricade.hp = Math.min(this.scene.barricade.maxHp, this.scene.barricade.hp + wallHeal);
+        if (sprite) {
+          showDamageText(this.scene, sprite.x, sprite.y - layoutPx(64), `🔧 +${wallHeal} WALL`, '#69f0ae');
+        }
+      }
       this._tickCombatNap(actor, 0);
       this._syncBars(actor);
       return false;
@@ -2113,8 +2122,8 @@ export class PetCombat {
           gold: (gain.gold || 0) + skillGain.gold,
           kills: (gain.kills || 0) + skillGain.kills,
         };
-        if (this.evolve?.addExp) {
-          this.evolve.addExp(actor.role.id, 4 + skillGain.kills * 6);
+        if (this.evolve?.addExp && skillGain.kills > 0) {
+          this.evolve.addExp(actor.role.id, Math.min(4, skillGain.kills));
         }
       }
       return gain;
@@ -2394,7 +2403,8 @@ export class PetCombat {
     actor.y = y;
     if (!(actor.popLeft > 0) && typeof sprite.setScale === 'function') {
       const tier = this._tierOf(actor);
-      const tierMul = tier >= 3 ? 1.35 : tier === 2 ? 1.22 : 1;
+      // Top 1: Refined evolved scale (1.10x / 1.18x) keeps Ancient ★★★ imposing without blocking 40% of the road!
+      const tierMul = tier >= 3 ? 1.18 : tier === 2 ? 1.10 : 1;
       const baseScale = displayScaleFromY(y) * tierMul;
       const sq = Number.isFinite(actor.meleeSquash) && actor.meleeSquash > 0 ? actor.meleeSquash : 0;
       if (sq > 0) {
@@ -2755,6 +2765,19 @@ export class PetCombat {
       actor.hypeMs = Math.max(actor.hypeMs || 0, 4000);
       actor.hypeSeq = (actor.hypeSeq || 0) + 1;
       this._syncBars(actor);
+      // Active player co-op reward (Top 1): healing pets with Water Cannon accelerates evolution!
+      const nowMs = this.scene?.time?.now ?? Date.now();
+      if (!actor._lastWaterExpAt || nowMs - actor._lastWaterExpAt >= 900) {
+        actor._lastWaterExpAt = nowMs;
+        this.evolve?.addExp?.(actor.role.id, charge >= 2 ? 9 : 4);
+        // Reworked Perk: FIELD REPAIR (戰地搶修) — healing a pet with Water Cannon also repairs the School Wall!
+        const fieldRepair = this.scene?.perkMods?.fieldRepairHp || 0;
+        if (fieldRepair > 0 && this.scene?.barricade) {
+          const wallHeal = Math.round(fieldRepair * (charge >= 2 ? 0.55 : 0.34));
+          this.scene.barricade.hp = Math.min(this.scene.barricade.maxHp, this.scene.barricade.hp + wallHeal);
+          showDamageText(this.scene, px + layoutPx(18), actor.sprite.y - layoutPx(66), `🔧 +${wallHeal} WALL`, '#69f0ae');
+        }
+      }
       this.scene?.unlockAchievement?.('best-buddies');
       this.scene?.audio?.playUiHeal?.();
       playWaterHype(this.scene);
@@ -2878,6 +2901,7 @@ export class PetCombat {
       actor.meleeSquash = 1;
       this._playBasicStrip(actor);
       this._showMeleeFan(actor);
+      this.evolve?.addExp?.(actor.role.id, 7);
       showDamageText(this.scene, actor.sprite.x, actor.sprite.y - layoutPx(48), 'SYNC!', '#ffe066');
       const hits = threatsInShape(zombies, (z) =>
         inForwardBox(actor.sprite.x, actor.sprite.y, z.x, z.y, range, yHalf)

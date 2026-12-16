@@ -840,7 +840,7 @@ export class WeaponSystem {
               feverRate;
             this._cooldowns[subId] = Math.max(90, Math.round(((trait.fireMs || 500) * 1.15) / rateMul));
             const speed = BULLET_SPEED * LAYOUT_SCALE * (trait.speed || 1);
-            const { vx, vy } = this._coneFlight(muzzle.x, muzzle.y, zombies, speed);
+            const { vx, vy } = this._subWeaponSmartAim(muzzle.x, muzzle.y, zombies, speed, 28);
             this._spawnFrontBullet(bullets, muzzle.x, muzzle.y, vx, vy, trait, {
               split: trait.id === 'bubble',
               tier: trait.tier || null,
@@ -1546,6 +1546,7 @@ export class WeaponSystem {
       const ty = Number(bullet.touchY);
       const px = Number.isFinite(tx) ? tx : bx;
       const py = Number.isFinite(ty) ? ty : by;
+      this.scene?.bossHazards?.onChargedWaterHit?.(zombie, 2, { x: px, y: py });
       this.scene?.audio?.playWaterAoeBoom?.();
       this._spawnWaterExplosion(px, py);
       return true;
@@ -1656,6 +1657,10 @@ export class WeaponSystem {
    * @param {number|null|undefined} charge water tier already on the shot. L3 is 3. L2 explosion is 2.
    */
   _payAoeTick(zombie, point, nudgeEast, charge) {
+    // Top 2: Charged L2/L3 Water Cannon hit interrupts Boss cross-lane cast (`💥 BREAK!`)!
+    if ((Number(charge) || 0) >= 2) {
+      this.scene?.bossHazards?.onChargedWaterHit?.(zombie, Number(charge) || 2, point);
+    }
     // PIXELLAB_HOOK: fx-aoe-touch-x, 32×32, 4 frames @ 16 fps, once, every hurt.
     // Drawn above the explosion so the white glyph stays visible on the 0.2s beat.
     this._spawnPointFx(WATER_CHARGE_FX.touch, point.x, point.y, zombie, {
@@ -1714,6 +1719,49 @@ export class WeaponSystem {
 
   /** L2 explosions are not parented to the bullet, so retire is a no-op. */
   releaseChargeAoe(_bullet) {}
+
+  /**
+   * Smart cross-lane micro-aim (±maxDeg°) for auto-firing support sub-weapons (Top 7).
+   * Prioritizes zombies closest to breaching the wall that sit near or within the cone,
+   * eliminating dead-zone misses when the Hero stands slightly off-lane.
+   * @param {number} x
+   * @param {number} y
+   * @param {import('../entities/Zombie.js').Zombie[]} zombies
+   * @param {number} speed
+   * @param {number} [maxDeg]
+   */
+  _subWeaponSmartAim(x, y, zombies, speed, maxDeg = 28) {
+    const s = Math.abs(Number(speed) || 0);
+    const west = { vx: -s, vy: 0 };
+    let best = null;
+    let bestScore = Infinity;
+    for (const z of zombies || []) {
+      if (!z?.alive || !z.body || !Number.isFinite(z.x) || !(z.x < x - 4)) continue;
+      const zy = Number.isFinite(z.bodyCenterY) ? z.bodyCenterY : z.y;
+      const dx = x - z.x;
+      const dy = Math.abs(zy - y);
+      // Score favors enemies close to the wall (small dx) and reasonably close in Y
+      const score = dx * 0.75 + dy * 1.15;
+      if (score < bestScore) {
+        bestScore = score;
+        best = z;
+      }
+    }
+    if (!best) return west;
+    const ty = Number.isFinite(best.bodyCenterY) ? best.bodyCenterY : best.y;
+    const vz = typeof best.marchVx === 'function' ? best.marchVx() : 0;
+    const lead = waterLeadAim(x, y, best.x, ty, vz, s);
+    const dx = lead.x - x;
+    const dy = lead.y - y;
+    if (!(dx < -0.5)) return west;
+    const ang = Math.atan2(dy, dx);
+    let pitch = ang > 0 ? ang - Math.PI : ang + Math.PI;
+    const lim = (maxDeg * Math.PI) / 180;
+    if (pitch > lim) pitch = lim;
+    if (pitch < -lim) pitch = -lim;
+    const aim = pitch >= 0 ? -Math.PI + pitch : Math.PI + pitch;
+    return { vx: Math.cos(aim) * s, vy: Math.sin(aim) * s };
+  }
 
   /**
    * West, steered at most ±10° toward a body in front of the muzzle.
@@ -2133,21 +2181,51 @@ export class WeaponSystem {
       this.scene?.audio?.syncPriorityCharge?.('flame');
     }
     const sy = this._visualScale || 1;
+    // Top 7: Smooth ±24° cross-lane thermal tracking toward the nearest wall threat in flame range!
+    let targetPitch = 0;
+    let bestFlameScore = Infinity;
+    for (const z of zombies || []) {
+      if (!z?.alive || !z.body || !Number.isFinite(z.x)) continue;
+      const dx = muzzle.x - z.x;
+      if (dx < 2 || dx > range * 1.05) continue;
+      const zy = Number.isFinite(z.bodyCenterY) ? z.bodyCenterY : z.y;
+      const dy = zy - muzzle.y;
+      const score = dx * 0.7 + Math.abs(dy) * 0.95;
+      if (score < bestFlameScore) {
+        bestFlameScore = score;
+        const maxRad = (24 * Math.PI) / 180;
+        const rawPitch = Math.atan2(-dy, dx); // positive = tilt up, negative = tilt down (since origin is [1, 0.5] pointing west)
+        targetPitch = Math.max(-maxRad, Math.min(maxRad, rawPitch));
+      }
+    }
+    this._flamePitch = Number.isFinite(this._flamePitch)
+      ? this._flamePitch + (targetPitch - this._flamePitch) * 0.25
+      : targetPitch;
     this._flame.setPosition(muzzle.x, muzzle.y);
-    this._flame.setScale(range / Math.max(1, fw), sy);
+    this._flame.setScale(range / Math.max(1, fw), sy * 1.18);
+    if (typeof this._flame.setRotation === 'function') {
+      this._flame.setRotation(this._flamePitch);
+    }
     this._flame.setDepth(depthFromY(muzzle.y, 5));
     this._flameRange = range;
-    const halfY = (fh * sy) / 2;
+    const halfY = (fh * sy * 1.28) / 2;
+    const dirX = -Math.cos(this._flamePitch);
+    const dirY = -Math.sin(this._flamePitch);
     this._flameTick += Math.max(0, dt);
     const tick = trait.tickMs || 200;
     if (this._flameTick < tick) return;
     this._flameTick = 0;
     for (const z of zombies || []) {
       if (!z?.alive || !z.body) continue;
-      const dx = muzzle.x - z.x;
-      if (dx < 0 || dx > range) continue;
-      const reach = halfY + (z.displayHalf || 0);
-      if (Math.abs(z.y - muzzle.y) > reach) continue;
+      const zy = Number.isFinite(z.bodyCenterY) ? z.bodyCenterY : z.y;
+      const relX = z.x - muzzle.x;
+      const relY = zy - muzzle.y;
+      const along = relX * dirX + relY * dirY;
+      if (along < -layoutPx(8) || along > range) continue;
+      const perp = Math.abs(relX * (-dirY) + relY * dirX);
+      const coneSpread = along * 0.22;
+      const reach = halfY + coneSpread + (z.displayHalf || 0);
+      if (perp > reach) continue;
       if (typeof z.applyBurn === 'function') {
         z.applyBurn(this._scaledDamage('flame', trait.burn), trait.burnIntervalMs, trait.burnMs);
       }

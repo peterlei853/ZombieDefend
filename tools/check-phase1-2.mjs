@@ -696,6 +696,62 @@ for (const pid of ['phoenix', 'panda', 'lion', 'dragon']) {
 }
 assert(deployMock.petCombat._actors.every((a) => a.phase === 'field'), 'all 4 bought/secret pets deploy into field phase');
 
+// 16. Top 1-10 Upgrade Checks: BossHazardSystem BREAK!, Aegis Shield, Stage-Scaled Rank, resetAllProgress, Smart Sub-Aim
+{
+  const { BossHazardSystem } = await import('../src/systems/BossHazardSystem.js');
+  const { WALL_REPAIR_ID: wrId, shopAegisShieldMax, shopWallDamageMult } = await import('../src/data/shopList.js');
+  const { WeaponSystem: WS } = await import('../src/systems/WeaponSystem.js');
+  const { ExpOrbManager: EOM } = await import('../src/systems/ExpOrbManager.js');
+  const { PetEvolve: PE } = await import('../src/systems/PetEvolve.js');
+
+  // Top 1: Paced 4-pet orb absorption does not instant-evolve Tier 2 on a single small mob kill
+  const paceEvolve = new PE({ events: { emit() {} }, audio: {} });
+  const paceScene = {
+    defenders: { fieldPets: () => [{ id: 'phoenix' }, { id: 'panda' }, { id: 'lion' }, { id: 'dragon' }] },
+    audio: {},
+  };
+  const paceOrbs = new EOM(paceScene, paceEvolve);
+  paceOrbs._pickup({ node: null, amount: 40 }, { id: 'dragon' });
+  assert(paceEvolve.getExp('dragon') < 40 && paceEvolve.getTier('dragon') === 1, `4-pet paced orb pickup keeps Tier 1 after 1 mob (exp=${paceEvolve.getExp('dragon')})`);
+  assert(paceEvolve.getExp('phoenix') > 0 && paceEvolve.getExp('phoenix') < paceEvolve.getExp('dragon'), 'teammate pets receive scaled squad EXP share');
+
+  // Top 2: BossHazardSystem channels red-line telegraph and shatters on charged L2/L3 Water Cannon hit (`BREAK!`)
+  const bossMockScene = makeMockScene();
+  bossMockScene.gold = 100;
+  bossMockScene.registry = { set() {} };
+  bossMockScene.comboHud = { addFever() {}, recordKills() {} };
+  bossMockScene.defenders = { player: { x: 880, y: 460, active: true }, bullets: [] };
+  bossMockScene.add.graphics = () => ({
+    clear() {}, setDepth() {}, fillStyle() {}, fillRect() {}, lineStyle() {}, strokeRect() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, strokePath() {}, strokeCircle() {}, destroy() {},
+  });
+  const bossHaz = new BossHazardSystem(bossMockScene);
+  const bossZ = new Zombie(bossMockScene, { x: 500, y: 460, hp: 3000, speed: 26, dps: 28, gold: 50, skin: 'lava-balon' });
+  bossHaz.update(5000, [bossZ]);
+  assert(!!bossHaz._cast && bossHaz._cast.boss === bossZ, 'BossHazardSystem starts cross-lane telegraph cast');
+  const broke = bossHaz.onChargedWaterHit(bossZ, 3, { x: 500, y: 460 });
+  assert(broke === true && bossHaz._cast === null && bossZ.isFrozen(), 'Charged L3 Water hit triggers BREAK! interrupt and stuns Boss');
+  assert(bossMockScene.gold === 165, `Boss BREAK! awards +65G bonus gold (gold=${bossMockScene.gold})`);
+
+  // Top 4: Differentiated Aegis Shield vs Wall Max HP
+  assert(shopAegisShieldMax({ [wrId]: 2 }) === 520, 'Aegis Shield grants +260 regenerating shield per rank');
+  assert(shopWallDamageMult({ [wrId]: 2 }) < 0.9, 'Aegis Shield reduces incoming wall damage');
+
+  // Top 6: SaveManager.resetAllProgress wipes achievements & arcade stats (while resetRunProgress preserves them)
+  achSave.resetAllProgress();
+  assert(achSave.getAchievements().length === 0 && achSave.getArcadeStats().bestEndlessSec === 0, 'resetAllProgress clears achievements and endless/combo records');
+
+  // Top 7: Smart cross-lane sub-weapon aim pitches toward off-lane wall threat
+  const wsAim = new WS(propScene);
+  const offLaneMob = new Zombie(propScene, { x: 700, y: 560, hp: 100, speed: 30, dps: 10, skin: 'office-worker-v2' });
+  const aimedVel = wsAim._subWeaponSmartAim(880, 420, [offLaneMob], 400, 28);
+  assert(aimedVel.vx < 0 && aimedVel.vy > 80, `sub-weapon smart aim tilts downward toward lower-lane threat (vy=${Math.round(aimedVel.vy)})`);
+
+  // Top 8: Stage-scaled S-rank clear bonus
+  assert(computeStageRank({ wallRatio: 0.95, maxCombo: 15, stage: 1 }).bonusGold === 80, 'Stage 1 S-rank bonus stays 80G');
+  assert(computeStageRank({ wallRatio: 0.95, maxCombo: 15, stage: 10 }).bonusGold > 900, 'Stage 10 S-rank bonus scales >900G');
+}
+
 if (failed) {
   console.error(`${failed} Phase 1-5 check(s) failed`);
   process.exit(1);
